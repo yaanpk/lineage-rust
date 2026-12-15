@@ -51,7 +51,7 @@ pub use actionname::Action;
 pub use animnames::{AnimKind, AnimSet};
 pub use armorgrp::Armor;
 pub use chargrp::CharTemplate;
-pub use chronicle::Chronicle;
+pub use chronicle::{Chronicle, DEFAULT_CLASSIC_PROTOCOL, classic_protocol, set_classic_protocol};
 pub use classinfo::ClassInfo;
 pub use commandname::CommandName;
 pub use equipment::{Equipped, Item, Items, SubMesh};

@@ -241,7 +241,11 @@ impl LoginFlow {
             (LoginPhase::ServerList, OP_SERVER_LIST) | (LoginPhase::LoginOk, OP_SERVER_LIST)
                 if self.modern.is_some() =>
             {
-                let (servers, characters) = read_server_list_modern(body)?;
+                let (servers, characters) = if l2_dat::classic_protocol().is_some() {
+                    read_server_list_classic(body)?
+                } else {
+                    read_server_list_modern(body)?
+                };
                 self.characters = characters;
                 self.phase = LoginPhase::ServerList;
                 self.pick_server(servers)

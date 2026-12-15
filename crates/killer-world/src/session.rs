@@ -143,6 +143,8 @@ pub struct Session {
     auth: Option<Authorization>,
     state: SessionState,
     high_five: bool,
+    /// Classic protocol revision (286/306) when the High Five lobby speaks the Classic dialect.
+    classic: Option<i32>,
 }
 
 impl Session {
@@ -156,19 +158,26 @@ impl Session {
             auth: Some(auth),
             state: SessionState::AwaitingKey,
             high_five: chronicle == l2_dat::Chronicle::HighFive,
+            classic: if chronicle == l2_dat::Chronicle::HighFive { l2_dat::classic_protocol() } else { None },
         }
     }
 
     pub fn replaying() -> Session {
-        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false }
+        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None }
     }
 
     pub fn is_high_five(&self) -> bool {
         self.high_five
     }
 
+    pub fn classic_protocol(&self) -> Option<i32> {
+        self.classic
+    }
+
     pub fn opening(&self) -> Vec<u8> {
-        if self.high_five {
+        if let Some(revision) = self.classic {
+            l2_net::game::high_five::protocol_version(revision)
+        } else if self.high_five {
             l2_net::game::high_five::protocol_version(l2_net::game::high_five::PROTOCOL_VERSION)
         } else {
             l2_net::game::packets::protocol_version()
@@ -180,16 +189,29 @@ impl Session {
     }
 
     fn on_body_high_five(&mut self, body: &[u8]) -> (Option<SessionEvent>, Vec<Vec<u8>>, Option<GameCrypt>) {
+        use l2_net::game::classic;
         use l2_net::game::high_five as hf;
         use l2_net::game::high_five_world as hw;
         let opcode = body.first().copied().unwrap_or(0);
         let malformed = || (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None);
         match opcode {
             l2_net::game::OP_KEY_PACKET_HIGH_FIVE => {
-                if hf::key_packet_is_protocol_refusal(body) {
+                let refused = if self.classic.is_some() {
+                    classic::key_packet_is_protocol_refusal(body)
+                } else {
+                    hf::key_packet_is_protocol_refusal(body)
+                };
+                if refused {
                     return (Some(SessionEvent::Refused(PROTOCOL_MISMATCH.into())), vec![hf::logout()], None);
                 }
-                match (GameCrypt::from_key_packet_high_five(body), &self.auth) {
+                let crypt = if self.classic.is_some() {
+                    classic::as_high_five_key_packet(body)
+                        .ok_or(l2_net::game::KeyError)
+                        .and_then(|h5| GameCrypt::from_key_packet_high_five(&h5))
+                } else {
+                    GameCrypt::from_key_packet_high_five(body)
+                };
+                match (crypt, &self.auth) {
                     (Ok(crypt), Some(auth)) => {
                         self.state = SessionState::AwaitingCharacters;
                         (None, vec![hf::auth_login(&self.account, auth, hf::LANGUAGE_ENGLISH)], Some(crypt))
@@ -198,7 +220,11 @@ impl Session {
                     (Ok(_), None) => (Some(SessionEvent::Unknown { opcode, size: body.len() }), Vec::new(), None),
                 }
             }
-            hf::OP_CHAR_SELECT_INFO => match hf::read_char_select_info(body) {
+            hf::OP_CHAR_SELECT_INFO => match if self.classic.is_some() {
+                classic::read_char_select_info(body)
+            } else {
+                hf::read_char_select_info(body)
+            } {
                 Ok(info) => {
                     self.state = SessionState::Selecting;
                     let entries = info.characters.into_iter().map(|character| character.entry).collect();
@@ -209,8 +235,15 @@ impl Session {
             hf::OP_AUTH_LOGIN_FAIL => {
                 (Some(SessionEvent::Refused("game server recusou o AuthLogin".into())), Vec::new(), None)
             }
-            hf::OP_CHAR_SELECTED => match hf::read_character_selected(body) {
-                Ok(_) => (Some(SessionEvent::Selected), vec![hw::enter_world()], None),
+            hf::OP_CHAR_SELECTED => match if self.classic.is_some() {
+                classic::read_character_selected(body)
+            } else {
+                hf::read_character_selected(body)
+            } {
+                Ok(_) => {
+                    let enter = if self.classic.is_some() { classic::enter_world() } else { hw::enter_world() };
+                    (Some(SessionEvent::Selected), vec![enter], None)
+                }
                 Err(_) => malformed(),
             },
             hw::OP_RESTART_RESPONSE => match body.get(1..5) {

@@ -212,7 +212,19 @@ pub fn chronicle_from_evidence(licensee: Option<u16>, has_interface_xdat: bool) 
 pub fn detect_chronicle(root: &Path) -> l2_dat::Chronicle {
     let system = root.join("system");
     let licensee = ["Core.u", "Engine.u", "Fire.u"].iter().find_map(|name| package_licensee(&system, name));
-    chronicle_from_evidence(licensee, find_file_by_name(&system, "interface.xdat").is_some())
+    let chronicle = chronicle_from_evidence(licensee, find_file_by_name(&system, "interface.xdat").is_some());
+    if chronicle == l2_dat::Chronicle::HighFive && is_classic_client(&system) {
+        l2_dat::set_classic_protocol(l2_dat::DEFAULT_CLASSIC_PROTOCOL);
+    }
+    chronicle
+}
+
+/// Classic clients (Classic 2.x/3.x, Lucera2 Legacy) are High Five era packages that ship
+/// the `_Classic` data tables next to the regular ones, and talk the Classic lobby.
+fn is_classic_client(system: &Path) -> bool {
+    ["Skillgrp_Classic.dat", "Npcgrp_Classic.dat", "ItemName_Classic-eu.dat"]
+        .iter()
+        .any(|name| find_file_by_name(system, name).is_some())
 }
 
 pub struct Client {

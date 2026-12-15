@@ -96,20 +96,50 @@ pub struct ServerCharacters {
 pub fn read_server_list_modern(body: &[u8]) -> Result<(Vec<GameServer>, Vec<ServerCharacters>)> {
     let mut r = Reader::new(body);
     let servers = read_servers(&mut r)?;
-    r.read_h()?;
-    let count = r.read_c()?;
+    let tail = &body[body.len() - r.remaining()..];
+    let characters = read_characters_high_five(tail).ok_or(crate::wire::WireError::Short)?;
+    Ok((servers, characters))
+}
+
+/// Server list from an L2JMobius Classic login server, whose character trailer is shorter.
+pub fn read_server_list_classic(body: &[u8]) -> Result<(Vec<GameServer>, Vec<ServerCharacters>)> {
+    let mut r = Reader::new(body);
+    let servers = read_servers(&mut r)?;
+    let tail = &body[body.len() - r.remaining()..];
+    Ok((servers, read_characters_classic(tail)))
+}
+
+/// High Five trailer: h, count, then per server: id, characters, pending deletions + their timers.
+fn read_characters_high_five(tail: &[u8]) -> Option<Vec<ServerCharacters>> {
+    let mut r = Reader::new(tail);
+    r.read_h().ok()?;
+    let count = r.read_c().ok()?;
     let mut characters = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        let server_id = r.read_c()?;
-        let owned = r.read_c()?;
-        let pending = r.read_c()?;
+        let server_id = r.read_c().ok()?;
+        let owned = r.read_c().ok()?;
+        let pending = r.read_c().ok()?;
         let mut deletions = Vec::with_capacity(pending as usize);
         for _ in 0..pending {
-            deletions.push(r.read_d()?);
+            deletions.push(r.read_d().ok()?);
         }
         characters.push(ServerCharacters { server_id, characters: owned, deletions });
     }
-    Ok((servers, characters))
+    Some(characters)
+}
+
+/// L2JMobius Classic trailer: h(164), then (server id, characters) pairs to the end.
+fn read_characters_classic(tail: &[u8]) -> Vec<ServerCharacters> {
+    let mut r = Reader::new(tail);
+    let mut characters = Vec::new();
+    if r.read_h().is_err() {
+        return characters;
+    }
+    while r.remaining() >= 2 {
+        let (Ok(server_id), Ok(owned)) = (r.read_c(), r.read_c()) else { break };
+        characters.push(ServerCharacters { server_id, characters: owned, deletions: Vec::new() });
+    }
+    characters
 }
 
 fn read_servers(r: &mut Reader) -> Result<Vec<GameServer>> {
@@ -321,5 +351,31 @@ mod tests {
         for end in 0..body.len() {
             assert!(read_server_list_modern(&body[..end]).is_err());
         }
+    }
+
+    #[test]
+    fn server_list_with_the_classic_character_trailer() {
+        let mut w = crate::wire::Writer::new();
+        w.write_c(OP_SERVER_LIST);
+        w.write_c(1);
+        w.write_c(1);
+        w.write_c(1);
+        w.write_b(&[127, 0, 0, 1]);
+        w.write_d(7777);
+        w.write_c(0);
+        w.write_c(0);
+        w.write_h(3);
+        w.write_h(5000);
+        w.write_c(1);
+        w.write_d(1024);
+        w.write_c(0);
+        w.write_h(164);
+        w.write_c(1);
+        w.write_c(2);
+        let (servers, characters) = read_server_list_classic(&w.into_bytes()).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].port, 7777);
+        assert!(servers[0].online);
+        assert_eq!(characters, vec![ServerCharacters { server_id: 1, characters: 2, deletions: vec![] }]);
     }
 }

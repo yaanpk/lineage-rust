@@ -10,6 +10,31 @@ pub enum Chronicle {
 
 static OVERRIDE: OnceLock<Chronicle> = OnceLock::new();
 
+/// Game protocol revision a Classic server expects (L2JMobius Classic 3.5 accepts 286 and 306).
+/// Unset means the High Five lobby (protocol 273). Classic clients reuse the High Five
+/// assets but speak a different lobby: see `l2_net::game::classic`.
+static CLASSIC_PROTOCOL: OnceLock<i32> = OnceLock::new();
+
+pub const DEFAULT_CLASSIC_PROTOCOL: i32 = 286;
+
+/// Turns on the Classic lobby with this protocol revision. The first call wins.
+pub fn set_classic_protocol(revision: i32) {
+    let _ = CLASSIC_PROTOCOL.set(revision);
+}
+
+/// The Classic protocol revision in effect, if any. `KILLER_PROTOCOL` overrides detection:
+/// a number above 273 forces Classic with that revision, 273 or below forces High Five.
+pub fn classic_protocol() -> Option<i32> {
+    if let Some(revision) = protocol_from_env() {
+        return (revision > 273).then_some(revision);
+    }
+    CLASSIC_PROTOCOL.get().copied()
+}
+
+fn protocol_from_env() -> Option<i32> {
+    std::env::var("KILLER_PROTOCOL").ok()?.trim().parse().ok()
+}
+
 impl Chronicle {
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
