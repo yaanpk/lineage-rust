@@ -217,6 +217,286 @@ fn npc(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<crate::npcgrp::Npc, E
     })
 }
 
+/// `ItemName_Classic-*.dat` (Homunculus 2 layout). Only the item records are kept; the
+/// macro and "item ex" sections after them are not needed.
+pub fn read_itemname(body: &[u8], names: &[String]) -> Result<Vec<crate::itemname::ItemName>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let mut items = Vec::with_capacity((count as usize).min(1 << 17));
+    for _ in 0..count {
+        let id = r.u32()?;
+        let name = names.read(&mut r)?;
+        let add_name = r.ascf()?;
+        let description = r.ascf()?;
+        let popup = i32::from(r.u16()? as i16);
+        r.ascf()?; // default action
+        r.u32()?; // use order
+        r.u16()?; // name class
+        r.u8()?; // color
+        r.skip(4 * 4)?; // tooltip textures
+        r.skip(7)?; // trade, drop, destruct, private store, keep type, npc trade, commission
+        r.u32()?; // enchant bless
+        r.skip(8)?; // delete date
+        for _ in 0..r.count()? {
+            r.skip(4 * 3 + 1)?; // created item: class id, count, enchant, mark
+        }
+        r.u8()?; // sort order
+        items.push(crate::itemname::ItemName { id, name, add_name, description, popup });
+    }
+    Ok(items)
+}
+
+/// Classic body part codes (`bodypart_v2_type`: jewels, artifacts and agathions were
+/// inserted before the armor slots) mapped back to the High Five codes the renderer uses.
+pub fn body_part(classic: u8) -> u32 {
+    use crate::armorgrp::body_part as h5;
+    match classic {
+        0..=6 => u32::from(classic),
+        7 => h5::LRHAND,
+        8 => h5::ONEPIECE,
+        9 => h5::ALLDRESS,
+        10 | 59 | 60 => h5::HAIR,
+        54 => h5::GLOVES,
+        55 => h5::CHEST,
+        56 => h5::LEGS,
+        57 => h5::FEET,
+        58 => h5::BACK,
+        61 => h5::RHAND,
+        62 | 63 => h5::LHAND,
+        other => 100 + u32::from(other),
+    }
+}
+
+/// The record start shared by `Weapongrp`, `Armorgrp` and `EtcItemgrp` in Classic clients.
+struct ClassicItemHead {
+    tag: u8,
+    id: u32,
+    drop: crate::armorgrp::ItemDrop,
+    icons: [String; crate::armorgrp::ICONS],
+    weight: u32,
+    crystallizable: bool,
+}
+
+fn item_head(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<ClassicItemHead, Error> {
+    let tag = r.u8()?;
+    let id = r.u32()?;
+    let mut drop = crate::armorgrp::ItemDrop {
+        style: u32::from(r.u8()?),
+        parameter_14: u32::from(r.u8()?),
+        radius: u32::from(r.u8()?),
+        height: u32::from(r.u8()?),
+        ..Default::default()
+    };
+    for index in 0..usize::from(r.u8()?) {
+        let mesh = names.read(r)?;
+        let textures = (0..r.u8()?).map(|_| names.read(r)).collect::<Result<Vec<_>, _>>()?;
+        if let Some(slot) = drop.meshes.get_mut(index) {
+            *slot = mesh;
+        }
+        if let (Some(slot), Some(texture)) = (drop.materials.get_mut(index), textures.into_iter().next()) {
+            *slot = texture;
+        }
+    }
+    let mut icons: [String; crate::armorgrp::ICONS] = Default::default();
+    for icon in &mut icons {
+        *icon = names.read(r)?;
+    }
+    r.u16()?; // durability
+    let weight = u32::from(r.u16()?);
+    r.u8()?; // material
+    let crystallizable = r.u8()? != 0;
+    let quests = usize::from(r.u8()?);
+    r.skip(2 * quests)?;
+    r.u8()?; // color
+    r.u8()?; // is attribution
+    r.u16()?; // property params
+    names.read(r)?; // icon panel
+    names.read(r)?; // complete item drop sound
+    r.u8()?; // inventory type
+    Ok(ClassicItemHead { tag, id, drop, icons, weight, crystallizable })
+}
+
+fn icon(head: &ClassicItemHead, kind: crate::itemicons::ItemKind) -> crate::itemicons::ItemIcon {
+    crate::itemicons::ItemIcon { id: head.id, kind, drop: head.drop.clone(), icons: head.icons.clone(), weight: head.weight, type1: u32::from(head.tag) }
+}
+
+/// A u8 count, then that many name indices.
+fn byte_list(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<Vec<String>, Error> {
+    let count = r.u8()?;
+    (0..count).map(|_| names.read(r)).collect()
+}
+
+fn check_end(body: &[u8], r: &DatReader<'_>) -> Result<(), Error> {
+    if r.remaining() > FOOTER_LEN {
+        return Err(Error::Truncated(body.len() - r.remaining()));
+    }
+    Ok(())
+}
+
+/// `Weapongrp_Classic.dat` (Helios layout).
+pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapongrp::Weapon>, Vec<crate::itemicons::ItemIcon>), Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let (mut weapons, mut icons) = (Vec::new(), Vec::new());
+    for _ in 0..count {
+        let head = item_head(&mut r, &names)?;
+        let body_part = body_part(r.u8()?);
+        let handness = u32::from(r.u8()?);
+        let mesh_count = r.u8()?;
+        let meshes = (0..mesh_count).map(|_| names.read(&mut r)).collect::<Result<Vec<_>, _>>()?;
+        r.skip(usize::from(mesh_count))?;
+        let textures = byte_list(&mut r, &names)?;
+        let attack_sounds = byte_list(&mut r, &names)?;
+        let drop_sound = names.read(&mut r)?;
+        let equip_sound = names.read(&mut r)?;
+        names.read(&mut r)?; // effect
+        r.u8()?; // random damage
+        let weapon_type = u32::from(r.u8()?);
+        r.skip(4)?; // crystal type, mp consume, soulshots, spiritshots
+        let curvature = u32::from(r.u16()?);
+        r.u8()?;
+        let hero_weapon = i32::from(r.u8()?);
+        r.u8()?; // magic weapon
+        r.f32()?; // Ertheia fist scale
+        r.u16()?;
+        for _ in 0..r.u8()? {
+            names.read(&mut r)?;
+            r.skip(4 * 21)?; // enchant effect: 7 vectors of 3 floats
+        }
+        r.skip(6)?; // variation effect types
+        for _ in 0..r.u8()? {
+            names.read(&mut r)?;
+        }
+        r.skip(2)?; // ensoul slots
+        icons.push(icon(&head, crate::itemicons::ItemKind::Weapon));
+        weapons.push(crate::weapongrp::Weapon {
+            id: head.id,
+            drop_sound,
+            equip_sound,
+            attack_sounds,
+            body_part,
+            handness,
+            meshes,
+            textures,
+            weapon_type,
+            attributes_cc: [0; 3],
+            attributes_dc: [0; 10],
+            curvature,
+            sub_mesh_skipped: false,
+            crest_texture: 0,
+            hero_weapon,
+            effects: Vec::new(),
+            enchant_meshes: Vec::new(),
+            crystallizable: head.crystallizable,
+        });
+    }
+    check_end(body, &r)?;
+    Ok((weapons, icons))
+}
+
+/// Mesh set of one race in `Armorgrp_Classic.dat`: u8 count of meshes, u8 count of textures.
+fn armor_meshes(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<(Vec<String>, Vec<String>), Error> {
+    Ok((byte_list(r, names)?, byte_list(r, names)?))
+}
+
+/// The "add" set: each mesh carries a u16, and the set ends with an effect name.
+fn armor_extra(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<(Vec<String>, Vec<String>), Error> {
+    let count = r.u8()?;
+    let mut meshes = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        meshes.push(names.read(r)?);
+        r.u16()?;
+    }
+    let textures = byte_list(r, names)?;
+    names.read(r)?;
+    Ok((meshes, textures))
+}
+
+/// Race and sex rows of `Armorgrp_Classic.dat`, in the Classic chargrp's row order.
+const ARMOR_ROWS: usize = 20;
+
+/// `Armorgrp_Classic.dat` (Return of the Queen Ant layout).
+pub fn read_armorgrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::armorgrp::Armor>, Vec<crate::itemicons::ItemIcon>), Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let (mut armors, mut icons) = (Vec::new(), Vec::new());
+    for _ in 0..count {
+        let head = item_head(&mut r, &names)?;
+        let body_part = body_part(r.u8()?);
+        let mut rows = Vec::with_capacity(ARMOR_ROWS);
+        for _ in 0..ARMOR_ROWS {
+            let (meshes, textures) = armor_meshes(&mut r, &names)?;
+            let (ex_meshes, ex_textures) = armor_extra(&mut r, &names)?;
+            rows.push(crate::armorgrp::ArmorRow { meshes, textures, ex_meshes, ex_textures });
+        }
+        let (npc_meshes, npc_textures) = armor_meshes(&mut r, &names)?;
+        armor_extra(&mut r, &names)?;
+        let damage_effect = names.read(&mut r)?;
+        let boots_sounds = byte_list(&mut r, &names)?;
+        let drop_sound = names.read(&mut r)?;
+        let equip_sound = names.read(&mut r)?;
+        r.u32()?;
+        r.u8()?;
+        r.skip(2)?; // armor type, crystal type
+        r.skip(4)?; // mp bonus, hide mask
+        r.skip(3)?; // underwear parts, full armor enchant effect
+        icons.push(icon(&head, crate::itemicons::ItemKind::Armor));
+        armors.push(crate::armorgrp::Armor {
+            id: head.id,
+            drop_sound,
+            equip_sound,
+            boots_sounds,
+            body_part,
+            rows,
+            npc_meshes,
+            npc_textures,
+            damage_effect,
+            attributes_58c: [0; 6],
+            crystallizable: head.crystallizable,
+        });
+    }
+    check_end(body, &r)?;
+    Ok((armors, icons))
+}
+
+/// `EtcItemgrp_Classic.dat` (Helios layout).
+pub fn read_etcitemgrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::etcitemgrp::EtcItem>, Vec<crate::itemicons::ItemIcon>), Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let (mut items, mut icons) = (Vec::new(), Vec::new());
+    for _ in 0..count {
+        let head = item_head(&mut r, &names)?;
+        let meshes = byte_list(&mut r, &names)?;
+        let textures = byte_list(&mut r, &names)?;
+        let item_sound = names.read(&mut r)?;
+        let equip_sound = names.read(&mut r)?;
+        let stackable = u32::from(r.u8()?);
+        let family = r.u32()?;
+        let grade = u32::from(r.u8()?);
+        icons.push(icon(&head, crate::itemicons::ItemKind::Etc));
+        items.push(crate::etcitemgrp::EtcItem {
+            id: head.id,
+            icons: head.icons.clone(),
+            weight: head.weight,
+            type1: u32::from(head.tag),
+            meshes,
+            textures,
+            item_sound,
+            equip_sound,
+            stackable,
+            family,
+            grade,
+            crystallizable: head.crystallizable,
+        });
+    }
+    check_end(body, &r)?;
+    Ok((items, icons))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

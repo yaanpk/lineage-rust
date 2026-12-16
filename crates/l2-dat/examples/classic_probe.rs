@@ -11,6 +11,22 @@ fn main() {
             println!("{:?}", (npc.id, &npc.class, &npc.mesh, &npc.textures, npc.speed, npc.shows_bars));
         }
     }
+    if let Some(item_path) = a.get(4) {
+        let items = l2_dat::classic::read_itemname(&std::fs::read(item_path).unwrap(), &names).unwrap();
+        println!("{} itens", items.len());
+        for item in items.iter().filter(|i| [57, 1060, 2497, 6656].contains(&i.id)) {
+            println!("{:?}", (item.id, &item.name, &item.add_name, item.description.chars().take(40).collect::<String>()));
+        }
+    }
+    if let Some(dir) = a.get(5) {
+        let dir = std::path::Path::new(dir);
+        let (weapons, wi) = l2_dat::classic::read_weapongrp(&std::fs::read(dir.join("Weapongrp_Classic.bin")).unwrap(), &names).unwrap();
+        println!("{} armas, {} ícones; {:?}", weapons.len(), wi.len(), weapons.iter().find(|w| w.id == 2).map(|w| (&w.meshes, &w.textures, w.body_part)));
+        let (armors, ai) = l2_dat::classic::read_armorgrp(&std::fs::read(dir.join("Armorgrp_Classic.bin")).unwrap(), &names).unwrap();
+        println!("{} armaduras, {} ícones; {:?}", armors.len(), ai.len(), armors.iter().find(|a| a.id == 1146).map(|a| (a.body_part, &a.rows[4].meshes, &a.rows[4].textures)));
+        let (etc, ei) = l2_dat::classic::read_etcitemgrp(&std::fs::read(dir.join("EtcItemgrp_Classic.bin")).unwrap(), &names).unwrap();
+        println!("{} etc, {} ícones; adena {:?}", etc.len(), ei.len(), ei.iter().find(|i| i.id == 57).map(|i| &i.icons[0]));
+    }
     for row in &rows {
         println!("{} raça {} classe {} sexo {} corpo {:?} rosto {:?}", row.name, row.race, row.class_id, row.sex, row.body_parts[1].meshes, row.face_meshes.first());
     }

@@ -149,6 +149,8 @@ pub struct Session {
     classic_user: Option<l2_net::game::classic_world::ClassicUser>,
     /// NPCs as Classic `NpcInfo` packets built them (later ones are partial).
     classic_npcs: std::collections::HashMap<i32, l2_net::game::packets::NpcInfo>,
+    /// The inventory by object id, to rebuild the paperdoll Classic no longer sends.
+    classic_items: std::collections::HashMap<i32, l2_net::game::packets::InventoryItem>,
 }
 
 impl Session {
@@ -165,11 +167,12 @@ impl Session {
             classic: if chronicle == l2_dat::Chronicle::HighFive { l2_dat::classic_protocol() } else { None },
             classic_user: None,
             classic_npcs: std::collections::HashMap::new(),
+            classic_items: std::collections::HashMap::new(),
         }
     }
 
     pub fn replaying() -> Session {
-        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None, classic_user: None, classic_npcs: std::collections::HashMap::new() }
+        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None, classic_user: None, classic_npcs: std::collections::HashMap::new(), classic_items: std::collections::HashMap::new() }
     }
 
     pub fn is_high_five(&self) -> bool {
@@ -328,6 +331,14 @@ impl Session {
         }
     }
 
+    /// Puts the equipped items into the player's paperdoll; the next `UserInfo` carries it.
+    fn refresh_classic_paperdoll(&mut self) {
+        let paperdoll = l2_net::game::classic_world::paperdoll_from_items(self.classic_items.values());
+        if let Some(user) = self.classic_user.as_mut() {
+            user.head.paperdoll = paperdoll;
+        }
+    }
+
     /// In-world packets of a Classic server. Only packets whose layout was checked against
     /// the server are read; the rest are dropped instead of being misread as High Five.
     fn on_world_classic(&mut self, opcode: u8, body: &[u8]) -> (Option<SessionEvent>, Vec<Vec<u8>>, Option<GameCrypt>) {
@@ -343,7 +354,10 @@ impl Session {
         };
         match opcode {
             cw::OP_USER_INFO => match cw::read_user_info(body, self.classic_user.as_ref()) {
-                Ok(user) => {
+                Ok(mut user) => {
+                    if !self.classic_items.is_empty() {
+                        user.head.paperdoll = l2_net::game::classic_world::paperdoll_from_items(self.classic_items.values());
+                    }
                     let event = user.is_complete().then(|| SessionEvent::UserInfoHighFive {
                         head: Box::new(user.head.clone()),
                         exp_percent: user.exp_percent,
@@ -400,14 +414,31 @@ impl Session {
             },
             hw::OP_STATUS_UPDATE => world(cw::read_status_update(body).map(WorldEvent::StatusUpdate)),
             cw::OP_ITEM_LIST => match cw::read_item_list(body) {
-                Ok(Some(list)) => (Some(SessionEvent::World(WorldEvent::ItemList(list))), Vec::new(), None),
+                Ok(Some(list)) => {
+                    self.classic_items = list.items.iter().map(|item| (item.object_id, item.clone())).collect();
+                    self.refresh_classic_paperdoll();
+                    (Some(SessionEvent::World(WorldEvent::ItemList(list))), Vec::new(), None)
+                }
                 Ok(None) => (None, Vec::new(), None),
                 Err(why) => {
                     log::warn!("ItemList Classic ({} bytes) malformado: {why}", body.len());
                     (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
                 }
             },
-            cw::OP_INVENTORY_UPDATE => world(cw::read_inventory_update(body).map(WorldEvent::InventoryUpdate)),
+            cw::OP_INVENTORY_UPDATE => {
+                let update = cw::read_inventory_update(body);
+                if let Ok(update) = &update {
+                    for change in &update.changes {
+                        if change.change == 3 {
+                            self.classic_items.remove(&change.item.object_id);
+                        } else {
+                            self.classic_items.insert(change.item.object_id, change.item.clone());
+                        }
+                    }
+                    self.refresh_classic_paperdoll();
+                }
+                world(update.map(WorldEvent::InventoryUpdate))
+            }
             _ => {
                 log::debug!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
                 (None, Vec::new(), None)

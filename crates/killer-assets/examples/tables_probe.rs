@@ -13,7 +13,7 @@ fn main() {
     let mut client = killer_assets::client::Client::open(std::path::Path::new(&root)).expect("cliente");
     println!("crônica: {:?} classic: {:?}", client.chronicle(), l2_dat::classic_protocol());
     match client.tables() {
-        Ok(t) => println!("ok: {} npcs, {} chargrp, {} armas, {} armaduras", t.npcgrp.len(), t.chargrp_high_five.len(), t.weapongrp.len(), t.armorgrp.len()),
+        Ok(t) => println!("ok: {} npcs, {} chargrp, {} armas, {} armaduras, {} nomes de itens", t.npcgrp.len(), t.chargrp_high_five.len(), t.weapongrp.len(), t.armorgrp.len(), t.itemname.len()),
         Err(e) => println!("falhou: {e}"),
     }
 }

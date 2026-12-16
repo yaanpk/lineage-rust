@@ -645,9 +645,19 @@ impl Client {
     pub fn tables_for_language(&mut self, language: &crate::language::ClientLanguage) -> Result<DatTables, AssetError> {
         let classic_names = self.classic_names();
         let recipes = self.table_as("Recipe-c.dat", l2_dat::recipe::read_as)?;
-        let (weapons, weapon_icons) = self.table_with_icons_as("weapongrp.dat", weapongrp::read_as, ItemKind::Weapon)?;
-        let (armors, armor_icons) = self.table_with_icons_as("armorgrp.dat", armorgrp::read_as, ItemKind::Armor)?;
-        let (etc_items, etc_icons) = self.table_with_icons_as("etcitemgrp.dat", etcitemgrp::read_as, ItemKind::Etc)?;
+        let ((weapons, weapon_icons), (armors, armor_icons), (etc_items, etc_icons)) = if classic_names.is_empty() {
+            (
+                self.table_with_icons_as("weapongrp.dat", weapongrp::read_as, ItemKind::Weapon)?,
+                self.table_with_icons_as("armorgrp.dat", armorgrp::read_as, ItemKind::Armor)?,
+                self.table_with_icons_as("etcitemgrp.dat", etcitemgrp::read_as, ItemKind::Etc)?,
+            )
+        } else {
+            (
+                self.classic_table("weapongrp.dat", &classic_names, l2_dat::classic::read_weapongrp)?,
+                self.classic_table("armorgrp.dat", &classic_names, l2_dat::classic::read_armorgrp)?,
+                self.classic_table("etcitemgrp.dat", &classic_names, l2_dat::classic::read_etcitemgrp)?,
+            )
+        };
         let mut item_icons = ItemIcons::default();
         for icons in [etc_icons, armor_icons, weapon_icons] { item_icons.insert_all(icons); }
         self.black_texture_for_unloadable_icons(&mut item_icons);
@@ -668,7 +678,14 @@ impl Client {
             search_order.npc.entry(npc.id).or_insert(index as u32);
         }
         let npcs: NpcTable = npc_rows.into_iter().collect();
-        let item_names = self.table_as(&language.table_name("itemname"), itemname::read_as)?;
+        let item_names = if classic_names.is_empty() {
+            self.table_as(&language.table_name("itemname"), itemname::read_as)?
+        } else {
+            let name = language.table_name("itemname");
+            self.read_system_file(&name)
+                .and_then(|body| l2_dat::classic::read_itemname(&body, &classic_names).map_err(|e| AssetError::Table(name.clone(), e)))
+                .or_else(|error| classic_fallback(&name, error))?
+        };
         for (index, item) in item_names.iter().enumerate() {
             search_order.item.entry(item.id).or_insert(index as u32);
         }
@@ -798,6 +815,13 @@ impl Client {
                 Vec::new()
             }
         }
+    }
+
+    /// A Classic table whose names are indices into `L2GameDataName.dat`.
+    fn classic_table<T: Default>(&mut self, name: &str, names: &[String], read: fn(&[u8], &[String]) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+        self.read_system_file(name)
+            .and_then(|body| read(&body, names).map_err(|e| AssetError::Table(name.to_string(), e)))
+            .or_else(|error| classic_fallback(name, error))
     }
 
     fn table_as_strict<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {

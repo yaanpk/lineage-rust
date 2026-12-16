@@ -608,6 +608,41 @@ pub fn read_inventory_update(body: &[u8]) -> Result<super::packets::InventoryUpd
     Ok(super::packets::InventoryUpdate { changes })
 }
 
+/// The paperdoll `UserInfo` used to carry, rebuilt from the equipped items: Classic sends
+/// equipment through the item list instead. Two-handed weapons sit in the right hand,
+/// full armor and all-dress in the chest, the hair slots share the hair index.
+pub fn paperdoll_from_items<'a>(items: impl IntoIterator<Item = &'a super::packets::InventoryItem>) -> [PaperdollSlot; PAPERDOLL_SLOTS] {
+    use super::packets as p;
+    let mut paperdoll = [PaperdollSlot::default(); PAPERDOLL_SLOTS];
+    for item in items.into_iter().filter(|item| item.equipped) {
+        let part = item.body_part as u32;
+        let slots: &[usize] = match part {
+            0x0001 => &[p::PAPERDOLL_UNDER],
+            0x0002 => &[p::PAPERDOLL_R_EAR],
+            0x0004 => &[p::PAPERDOLL_L_EAR],
+            0x0006 => &[p::PAPERDOLL_R_EAR, p::PAPERDOLL_L_EAR],
+            0x0008 => &[p::PAPERDOLL_NECK],
+            0x0010 => &[p::PAPERDOLL_R_FINGER],
+            0x0020 => &[p::PAPERDOLL_L_FINGER],
+            0x0030 => &[p::PAPERDOLL_R_FINGER, p::PAPERDOLL_L_FINGER],
+            0x0040 => &[p::PAPERDOLL_HEAD],
+            0x0080 | 0x4000 => &[p::PAPERDOLL_R_HAND],
+            0x0100 => &[p::PAPERDOLL_L_HAND],
+            0x0200 => &[p::PAPERDOLL_GLOVES],
+            0x0400 | 0x8000 | 0x0002_0000 => &[p::PAPERDOLL_CHEST],
+            0x0800 => &[p::PAPERDOLL_LEGS],
+            0x1000 => &[p::PAPERDOLL_FEET],
+            0x2000 => &[p::PAPERDOLL_BACK],
+            0x0001_0000 | 0x0004_0000 | 0x0008_0000 => &[p::PAPERDOLL_HAIR],
+            _ => &[],
+        };
+        if let Some(&slot) = slots.iter().find(|&&slot| paperdoll[slot].item_id == 0).or(slots.first()) {
+            paperdoll[slot] = PaperdollSlot { object_id: item.object_id, item_id: item.item_id };
+        }
+    }
+    paperdoll
+}
+
 /// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
 pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     let mut r = Reader::new(body);
@@ -1004,6 +1039,17 @@ mod tests {
         let update = read_inventory_update(&w.into_bytes()).unwrap();
         assert_eq!(update.changes[0].change, 2);
         assert_eq!(update.changes[0].item.count, 100);
+    }
+
+    #[test]
+    fn paperdoll_comes_from_equipped_items() {
+        use super::super::packets::{InventoryItem, PAPERDOLL_CHEST, PAPERDOLL_L_FINGER, PAPERDOLL_R_FINGER, PAPERDOLL_R_HAND};
+        let item = |object_id, item_id, body_part, equipped| InventoryItem { type1: 0, object_id, item_id, count: 1, type2: 0, custom_type1: 0, equipped, body_part, enchant: 0, custom_type2: 0 };
+        let items = [item(1, 2, 0x4000, true), item(2, 1146, 0x0400, true), item(3, 875, 0x0030, true), item(4, 876, 0x0030, true), item(5, 57, 0, false)];
+        let doll = paperdoll_from_items(&items);
+        assert_eq!(doll[PAPERDOLL_R_HAND].item_id, 2);
+        assert_eq!(doll[PAPERDOLL_CHEST].object_id, 2);
+        assert_eq!((doll[PAPERDOLL_R_FINGER].item_id, doll[PAPERDOLL_L_FINGER].item_id), (875, 876));
     }
 
     #[test]
