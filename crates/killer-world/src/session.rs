@@ -211,10 +211,13 @@ impl Session {
                 } else {
                     GameCrypt::from_key_packet_high_five(body)
                 };
+                // L2JMobius with PacketEncryption = False sends the key but talks in plain text.
+                let encrypted = self.classic.is_none() || classic::encryption_enabled(body);
                 match (crypt, &self.auth) {
                     (Ok(crypt), Some(auth)) => {
                         self.state = SessionState::AwaitingCharacters;
-                        (None, vec![hf::auth_login(&self.account, auth, hf::LANGUAGE_ENGLISH)], Some(crypt))
+                        let crypt = encrypted.then_some(crypt);
+                        (None, vec![hf::auth_login(&self.account, auth, hf::LANGUAGE_ENGLISH)], crypt)
                     }
                     (Err(_), _) => (Some(SessionEvent::Refused(format!("pacote {opcode:#04x} malformado"))), Vec::new(), None),
                     (Ok(_), None) => (Some(SessionEvent::Unknown { opcode, size: body.len() }), Vec::new(), None),

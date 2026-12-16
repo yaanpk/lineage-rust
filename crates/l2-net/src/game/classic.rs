@@ -40,6 +40,12 @@ pub fn key_from_key_packet(body: &[u8]) -> Option<[u8; 8]> {
     body[2..10].try_into().ok()
 }
 
+/// Whether the server encrypts game packets: the int right after the key carries
+/// L2JMobius' `PacketEncryption` setting. With it off, both sides talk in plain text.
+pub fn encryption_enabled(body: &[u8]) -> bool {
+    body.get(10..14).is_none_or(|flag| flag != [0, 0, 0, 0])
+}
+
 /// High Five shaped key packet built from a Classic one, so the existing cipher code applies.
 pub fn as_high_five_key_packet(body: &[u8]) -> Option<Vec<u8>> {
     key_from_key_packet(body)?;
@@ -349,6 +355,14 @@ mod tests {
         assert!(key_packet_is_protocol_refusal(&refused));
         assert_eq!(key_from_key_packet(&refused), None);
         assert_eq!(key_from_key_packet(&body[..23]), None);
+    }
+
+    #[test]
+    fn reads_the_packet_encryption_flag() {
+        let mut body = key_packet([1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(encryption_enabled(&body));
+        body[10..14].copy_from_slice(&0i32.to_le_bytes());
+        assert!(!encryption_enabled(&body));
     }
 
     #[test]
