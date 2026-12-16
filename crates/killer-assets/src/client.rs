@@ -333,7 +333,12 @@ impl Client {
 
     pub fn read_system_file(&mut self, name: &str) -> Result<Vec<u8>, AssetError> {
         let root = self.data_root(name).map_or_else(|| self.root.clone(), |base| base.0.clone());
-        let path = find_file_by_name(&child_dir(&root, "system"), name)
+        let system = child_dir(&root, "system");
+        let classic = if l2_dat::classic_protocol().is_some() { classic_table_names(name) } else { Vec::new() };
+        let path = classic
+            .iter()
+            .find_map(|candidate| find_file_by_name(&system, candidate))
+            .or_else(|| find_file_by_name(&system, name))
             .or_else(|| self.base.as_ref().and_then(|base| find_file_by_name(&child_dir(&base.0, "system"), name)))
             .ok_or_else(|| AssetError::NotFound(format!("system/{name}")))?;
         let raw = fs::read(&path)?;
@@ -604,7 +609,7 @@ impl Client {
     }
 
     pub fn logongrp(&mut self) -> Result<l2_dat::Logongrp, AssetError> {
-        self.table_as("logongrp.dat", l2_dat::logongrp::read_as)
+        self.table_as_strict("logongrp.dat", l2_dat::logongrp::read_as)
     }
 
     pub fn tables(&mut self) -> Result<DatTables, AssetError> {
@@ -666,7 +671,15 @@ impl Client {
         }
         let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read)?);
         let rotation_rates = self.rotation_rates(&npcs);
-        let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if self.chronicle_of("chargrp.dat") == l2_dat::Chronicle::HighFive {
+        let classic_names = self.classic_names();
+        let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if !classic_names.is_empty() {
+            let rows = self
+                .read_system_file("chargrp.dat")
+                .and_then(|body| l2_dat::classic::read_chargrp(&body, &classic_names).map_err(|e| AssetError::Table("chargrp.dat".into(), e)))
+                .or_else(|error| classic_fallback("chargrp.dat", error))?;
+            log::info!("chargrp Classic: {} linhas", rows.len());
+            (Vec::new(), rows, Vec::new(), HashMap::new(), HashMap::new())
+        } else if self.chronicle_of("chargrp.dat") == l2_dat::Chronicle::HighFive {
             (Vec::new(), self.table("chargrp.dat", chargrp::read_high_five)?, Vec::new(), HashMap::new(), HashMap::new())
         } else {
             (
@@ -692,7 +705,7 @@ impl Client {
             weapongrp,
             etcitemgrp,
             skillsound: self.table_as("skillsoundgrp.dat", l2_dat::skillsoundgrp::read_as)?,
-            eula: self.table_as(&language.table_name("eula"), l2_dat::eula::read_as).ok(),
+            eula: self.table_as_strict(&language.table_name("eula"), l2_dat::eula::read_as).ok(),
             warning_notice: self.table(&language.table_name("warningnotice"), l2_dat::warningnotice::read).ok(),
             credits: self.table(&language.table_name("creditgrp"), l2_dat::creditgrp::read).unwrap_or_default(),
             questname: questname::by_id_state(self.table_as(&language.table_name("questname"), questname::read_as)?),
@@ -727,29 +740,111 @@ impl Client {
     }
 
     fn table_with_icons_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<Vec<T>, l2_dat::Error>, kind: ItemKind) -> Result<(Vec<T>, Vec<itemicons::ItemIcon>), AssetError> {
-        let body = self.read_system_file(name)?;
-        let records = read(&body, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))?;
-        let icons = itemicons::read_as(&body, kind, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))?;
+        let body = match self.read_system_file(name) {
+            Ok(body) => body,
+            Err(error) => return classic_fallback(name, error),
+        };
+        let records = match read(&body, self.chronicle_of(name)) {
+            Ok(records) => records,
+            Err(e) => return classic_fallback(name, AssetError::Table(name.to_string(), e)),
+        };
+        let icons = itemicons::read_as(&body, kind, self.chronicle_of(name)).unwrap_or_else(|e| {
+            log::warn!("ícones de {name}: {e}");
+            Vec::new()
+        });
         Ok((records, icons))
     }
 
     fn anim_names(&mut self) -> Result<HashMap<String, AnimSet>, AssetError> {
         let mut sets = HashMap::new();
         for name in ANIM_NAME_FILES {
-            sets.extend(animnames::parse(&decode_text(&self.read_system_file(name)?)));
+            match self.read_system_file(name) {
+                Ok(text) => sets.extend(animnames::parse(&decode_text(&text))),
+                Err(error) => classic_fallback::<()>(name, error)?,
+            }
         }
         Ok(sets)
     }
 
-    fn table_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+    fn table_as<T: Default>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+        let body = match self.read_system_file(name) {
+            Ok(body) => body,
+            Err(error) => return classic_fallback(name, error),
+        };
+        let chronicle = self.chronicle_of(name);
+        read(&body, chronicle).or_else(|e| classic_fallback(name, AssetError::Table(name.to_string(), e)))
+    }
+
+    /// `L2GameDataName.dat` of a Classic client: the names its tables refer to by index.
+    /// Empty outside Classic mode or when the file is missing.
+    fn classic_names(&mut self) -> Vec<String> {
+        if l2_dat::classic_protocol().is_none() {
+            return Vec::new();
+        }
+        match self.read_system_file("L2GameDataName.dat").map(|body| l2_dat::classic::read_game_data_names(&body)) {
+            Ok(Ok(names)) => names,
+            Ok(Err(error)) => {
+                log::warn!("L2GameDataName.dat ilegível: {error}");
+                Vec::new()
+            }
+            Err(error) => {
+                log::warn!("L2GameDataName.dat: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn table_as_strict<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
         let body = self.read_system_file(name)?;
         read(&body, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))
     }
 
-    fn table<T>(&mut self, name: &str, read: fn(&[u8]) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
-        let body = self.read_system_file(name)?;
-        read(&body).map_err(|e| AssetError::Table(name.to_string(), e))
+    fn table<T: Default>(&mut self, name: &str, read: fn(&[u8]) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+        let body = match self.read_system_file(name) {
+            Ok(body) => body,
+            Err(error) => return classic_fallback(name, error),
+        };
+        read(&body).or_else(|e| classic_fallback(name, AssetError::Table(name.to_string(), e)))
     }
+}
+
+/// A Classic client's table that is missing or in a layout this reader does not know yet
+/// is left empty, so the rest of the client still loads; elsewhere it stays an error.
+fn classic_fallback<T: Default>(name: &str, error: AssetError) -> Result<T, AssetError> {
+    if l2_dat::classic_protocol().is_some() {
+        log::warn!("tabela {name} ignorada no Classic: {error}");
+        Ok(T::default())
+    } else {
+        Err(error)
+    }
+}
+
+/// Names a Classic client uses for a High Five data table, most specific first: the
+/// `_Classic` table sits next to the current-era one (`Armorgrp_Classic.dat` beside
+/// `Armorgrp.dat`, `ItemName_Classic-eu.dat` beside `ItemName-eu.dat`), and the High Five
+/// `-c` tables (`Recipe-c.dat`) have no suffix there.
+pub fn classic_table_names(name: &str) -> Vec<String> {
+    let Some(stem) = name.strip_suffix(".dat").or_else(|| name.strip_suffix(".DAT")) else {
+        return Vec::new();
+    };
+    let (base, language) = match stem.rsplit_once('-') {
+        Some((base, suffix)) if suffix.eq_ignore_ascii_case("c") => (base, None),
+        Some((base, suffix)) if suffix.len() <= 3 && suffix.chars().all(|c| c.is_ascii_alphabetic()) => (base, Some(suffix)),
+        _ => (stem, None),
+    };
+    let with = |middle: &str| match language {
+        Some(language) => format!("{base}{middle}-{language}.dat"),
+        None => format!("{base}{middle}.dat"),
+    };
+    let mut names = vec![with("_Classic")];
+    if let Some(language) = language
+        && !language.eq_ignore_ascii_case("eu")
+    {
+        names.push(format!("{base}_Classic-eu.dat"));
+        names.push(format!("{base}-eu.dat"));
+    }
+    names.push(with(""));
+    names
 }
 
 fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {

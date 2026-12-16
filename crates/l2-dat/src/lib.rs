@@ -4,6 +4,7 @@ pub mod armorgrp;
 pub mod castlename;
 pub mod chronicle;
 pub mod chargrp;
+pub mod classic;
 pub mod classinfo;
 pub mod commandname;
 pub mod creditgrp;

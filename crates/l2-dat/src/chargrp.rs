@@ -118,6 +118,19 @@ pub fn index_for_high_five(rows: &[CharRowHighFive], race: i32, sex: i32, class_
     if let Some(index) = rows.iter().position(|row| row.class_id == class_id && row.sex == sex) {
         return Some(index);
     }
+    // Classic rows only carry base classes; races with a fighter and a mystic row are
+    // resolved by the class's base line (High Five keeps its own behaviour).
+    let base = match (race, class_id) {
+        _ if crate::classic_protocol().is_none() => None,
+        (0, 0..=9 | 88..=93) => Some(0),
+        (0, 10..=17 | 94..=98) => Some(10),
+        (3, 44..=48 | 113 | 114) => Some(44),
+        (3, 49..=52 | 115 | 116) => Some(49),
+        _ => None,
+    };
+    if let Some(index) = base.and_then(|base| rows.iter().position(|row| row.race == race && row.class_id == base && row.sex == sex)) {
+        return Some(index);
+    }
     let mut same_race = rows.iter().enumerate().filter(|(_, row)| row.race == race && row.sex == sex);
     let first = same_race.next()?;
     same_race.next().is_none().then_some(first.0)

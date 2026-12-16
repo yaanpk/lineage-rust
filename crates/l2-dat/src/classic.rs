@@ -1,0 +1,234 @@
+//! Data tables of Classic clients (Lucera2 Legacy and other "Return of the Queen Ant"
+//! era clients). Their `_Classic` tables no longer embed names: a mesh, texture or sound
+//! is a 32 bit index into `L2GameDataName.dat`, a table of every such name.
+//!
+//! The record layouts were worked out from the files themselves: each reader here
+//! consumes its table to the last byte (the 13 byte "SafePackage" footer aside).
+
+use crate::chargrp::{BODY_PARTS_HIGH_FIVE, BodyPartHighFive, CharRowHighFive, HAIR_BLOCKS_HIGH_FIVE, HAIR_SLOTS_HIGH_FIVE, HAIR_STYLES_HIGH_FIVE, VOICE_GROUPS_HIGH_FIVE};
+use crate::{DatReader, Error};
+
+/// `L2GameDataName.dat`: a count, then that many length-prefixed UTF-16 names.
+pub fn read_game_data_names(body: &[u8]) -> Result<Vec<String>, Error> {
+    let mut r = DatReader::new(body);
+    let count = r.u32()? as usize;
+    let mut names = Vec::with_capacity(count.min(1 << 20));
+    for _ in 0..count {
+        names.push(r.unicode()?);
+    }
+    Ok(names)
+}
+
+/// Resolves name indices; "None" and out-of-range indices are an empty name.
+pub struct Names<'a>(pub &'a [String]);
+
+impl Names<'_> {
+    pub fn get(&self, index: u32) -> String {
+        match self.0.get(index as usize) {
+            Some(name) if !name.eq_ignore_ascii_case("none") => name.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn read(&self, r: &mut DatReader<'_>) -> Result<String, Error> {
+        Ok(self.get(r.u32()?))
+    }
+
+    /// A u32 count, then that many name indices.
+    fn list(&self, r: &mut DatReader<'_>) -> Result<Vec<String>, Error> {
+        let count = r.u32()?;
+        (0..count).map(|_| self.read(r)).collect()
+    }
+
+    /// A compact-int count, then that many name indices.
+    fn compact_list(&self, r: &mut DatReader<'_>) -> Result<Vec<String>, Error> {
+        let count = r.count()?;
+        (0..count).map(|_| self.read(r)).collect()
+    }
+}
+
+const FOOTER_LEN: usize = 13;
+const CHAR_ROWS: usize = 21;
+const CHAR_HAIR_BLOCKS: usize = 11;
+const CHAR_SLOTS: usize = 63;
+/// Slots 54..58 hold the bare body: gloves, upper body, lower body, boots, the order
+/// High Five uses for `body_parts`.
+const CHAR_BODY_SLOT: usize = 54;
+const CHAR_VOICE_GROUPS: usize = 17;
+
+/// `Chargrp_Classic.dat`, read into the High Five row shape the renderer already knows.
+pub fn read_chargrp(body: &[u8], names: &[String]) -> Result<Vec<CharRowHighFive>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let mut rows = Vec::with_capacity(CHAR_ROWS);
+    for _ in 0..CHAR_ROWS {
+        rows.push(char_row(&mut r, &names)?);
+    }
+    if r.remaining() > FOOTER_LEN {
+        return Err(Error::Truncated(body.len() - r.remaining()));
+    }
+    rows.retain(|row| row.race != u32::MAX);
+    Ok(rows)
+}
+
+fn char_row(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<CharRowHighFive, Error> {
+    let mut hair = vec![String::new(); HAIR_BLOCKS_HIGH_FIVE * HAIR_STYLES_HIGH_FIVE * HAIR_SLOTS_HIGH_FIVE];
+    for block in 0..CHAR_HAIR_BLOCKS {
+        for style in 0..HAIR_STYLES_HIGH_FIVE {
+            for slot in 0..HAIR_SLOTS_HIGH_FIVE {
+                let name = names.read(r)?;
+                if block < HAIR_BLOCKS_HIGH_FIVE {
+                    hair[(block * HAIR_STYLES_HIGH_FIVE + style) * HAIR_SLOTS_HIGH_FIVE + slot] = name;
+                }
+            }
+        }
+    }
+    let face_meshes = names.list(r)?;
+    let face_textures = names.list(r)?;
+    names.list(r)?; // beard meshes
+    names.list(r)?; // beard textures
+    let mut body_parts: [BodyPartHighFive; BODY_PARTS_HIGH_FIVE] = Default::default();
+    for slot in 0..CHAR_SLOTS {
+        let meshes = names.list(r)?;
+        let textures = names.list(r)?;
+        names.list(r)?;
+        names.list(r)?;
+        let skip = r.u8()? as usize;
+        r.skip(skip)?;
+        let skip = r.u8()? as usize;
+        r.skip(skip)?;
+        for _ in 0..4 {
+            names.list(r)?; // "global" underwear layer, drawn by newer clients only
+        }
+        if let Some(part) = slot.checked_sub(CHAR_BODY_SLOT).and_then(|i| body_parts.get_mut(i)) {
+            part.meshes = meshes;
+            part.textures = textures;
+        }
+    }
+    let damage_effect = names.read(r)?;
+    let walk_anim_frame = r.u32()?;
+    let attack_sounds = names.compact_list(r)?;
+    let defense_sounds = names.compact_list(r)?;
+    let damage_sounds = names.compact_list(r)?;
+    let mut voice_sounds: [Vec<String>; VOICE_GROUPS_HIGH_FIVE] = Default::default();
+    for group in 0..CHAR_VOICE_GROUPS {
+        let sounds = names.list(r)?;
+        if let Some(slot) = voice_sounds.get_mut(group) {
+            *slot = sounds;
+        }
+    }
+    let unknown = r.u32()?;
+    r.skip(4 * unknown as usize)?;
+    let voice_extra = r.u32()?;
+    let name = r.ascf()?;
+    let race = r.u32()?;
+    let class_id = r.u32()?;
+    let sex = r.u32()?;
+    let extra_names = [names.list(r)?, names.list(r)?];
+    Ok(CharRowHighFive {
+        hair,
+        face_meshes,
+        face_textures,
+        body_parts,
+        damage_effect,
+        walk_anim_frame,
+        attack_sounds,
+        defense_sounds,
+        damage_sounds,
+        voice_sounds,
+        voice_extra,
+        name,
+        race,
+        class_id,
+        sex,
+        extra_names,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct W(Vec<u8>);
+    impl W {
+        fn u32(&mut self, v: u32) -> &mut Self {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            self
+        }
+        fn u8(&mut self, v: u8) -> &mut Self {
+            self.0.push(v);
+            self
+        }
+        fn list(&mut self, items: &[u32]) -> &mut Self {
+            self.u32(items.len() as u32);
+            for &i in items {
+                self.u32(i);
+            }
+            self
+        }
+    }
+
+    /// One row as the client writes it; names index into ["None", "Dwarf.MDwarf_m001_u", ...].
+    fn row(w: &mut W, race: u32, class_id: u32, sex: u32) {
+        for i in 0..CHAR_HAIR_BLOCKS * HAIR_STYLES_HIGH_FIVE * HAIR_SLOTS_HIGH_FIVE {
+            w.u32(if i == 2 { 3 } else { 0 });
+        }
+        w.list(&[4]).list(&[5]).list(&[]).list(&[]);
+        for slot in 0..CHAR_SLOTS {
+            if slot == 55 {
+                w.list(&[1]).list(&[2]);
+            } else {
+                w.list(&[]).list(&[]);
+            }
+            w.list(&[]).list(&[]).u8(1).u8(9).u8(0);
+            for _ in 0..4 {
+                w.list(&[]);
+            }
+        }
+        w.u32(6).u32(12);
+        w.u8(1).u32(7).u8(0).u8(0);
+        for group in 0..CHAR_VOICE_GROUPS {
+            w.list(if group == 0 { &[7] } else { &[] });
+        }
+        w.list(&[0, 0]).u32(0);
+        w.u8(4).0.extend_from_slice(b"Row\0");
+        w.u32(race).u32(class_id).u32(sex).list(&[]).list(&[]);
+    }
+
+    fn names() -> Vec<String> {
+        ["None", "Dwarf.MDwarf_m001_u", "MDwarf.MDwarf_m001_t02_u", "Dwarf.MDwarf_m000_m00_bh", "Dwarf.MDwarf_m000_f", "MDwarf.MDwarf_m000_t00_f", "LineageEffect.p_u002_a", "ChrSound.MDwarf_1H_Atk_1"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    #[test]
+    fn reads_rows_and_drops_the_terminator() {
+        let mut w = W(Vec::new());
+        for i in 0..CHAR_ROWS as u32 - 1 {
+            row(&mut w, 4, 53 + i, i % 2);
+        }
+        row(&mut w, u32::MAX, u32::MAX, u32::MAX);
+        w.0.extend_from_slice(&[0; FOOTER_LEN]);
+        let rows = read_chargrp(&w.0, &names()).unwrap();
+        assert_eq!(rows.len(), CHAR_ROWS - 1);
+        let dwarf = &rows[0];
+        assert_eq!((dwarf.race, dwarf.class_id, dwarf.sex), (4, 53, 0));
+        assert_eq!(dwarf.body_parts[1].meshes, ["Dwarf.MDwarf_m001_u"]);
+        assert_eq!(dwarf.body_parts[1].textures, ["MDwarf.MDwarf_m001_t02_u"]);
+        assert!(dwarf.body_parts[0].meshes.is_empty());
+        assert_eq!(dwarf.hair(0, 0, 2), Some("Dwarf.MDwarf_m000_m00_bh"));
+        assert_eq!(dwarf.hair(0, 0, 0), None);
+        assert_eq!(dwarf.face_meshes, ["Dwarf.MDwarf_m000_f"]);
+        assert_eq!(dwarf.damage_effect, "LineageEffect.p_u002_a");
+        assert_eq!(dwarf.attack_sounds, ["ChrSound.MDwarf_1H_Atk_1"]);
+        assert_eq!(dwarf.voice_sounds[0], ["ChrSound.MDwarf_1H_Atk_1"]);
+        assert_eq!(dwarf.name, "Row");
+    }
+
+    #[test]
+    fn truncated_table_is_an_error() {
+        let mut w = W(Vec::new());
+        row(&mut w, 4, 53, 0);
+        assert!(read_chargrp(&w.0, &names()).is_err());
+    }
+}
