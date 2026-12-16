@@ -6,14 +6,21 @@ usando um cliente Classic (por exemplo o Lucera2 Legacy).
 ## O que já funciona
 
 - **Detecção automática**: se a pasta `system/` do cliente tem as tabelas `_Classic`
-  (`Skillgrp_Classic.dat`, `Npcgrp_Classic.dat`...), o jogo usa o lobby Classic com o
-  protocolo 286.
-- **Login**: lista de servidores no formato do LoginServer Classic.
-- **Game server**: `VersionCheck` de 26 bytes, lista de personagens, `CharSelected` e
-  `EnterWorld` com os campos exatos do `GameServer.jar`.
+  (`Skillgrp_Classic.dat`, `Npcgrp_Classic.dat`...), o jogo usa o modo Classic (protocolo 286).
+- **Login e lobby**: lista de servidores, `VersionCheck` de 26 bytes, `PacketEncryption = False`,
+  o `LoginFail` de sucesso, lista de personagens, `CharSelected` e `EnterWorld`.
+- **Mapas**: `X_Y_Classic.unr` no lugar do mapa atual (sem a nave sobre Giran).
+- **Tabelas do cliente** (`L2GameDataName.dat` + `_Classic`): Chargrp, Npcgrp, Weapongrp,
+  Armorgrp, EtcItemgrp e ItemName, lidas até o último byte dos arquivos do Lucera2 Legacy.
+  As que ainda não têm leitor (Skillgrp, SkillName, SystemMsg...) ficam vazias.
+- **Mundo**: `UserInfo` por blocos, `NpcInfo` por blocos, `CharInfo`, `StatusUpdate`,
+  `ItemList`/`InventoryUpdate` (a roupa do personagem vem dos itens equipados), chat,
+  movimento, alvo, morte/ressurreição e sumir do mapa.
+- **Android**: tela gira nas duas posições deitadas; voltar 2× em 2 segundos fecha o app;
+  APKs com assinatura fixa (instalam por cima sem apagar o cliente).
 
-Os pacotes do mundo (UserInfo, NpcInfo, inventário...) ainda são os do High Five e são o
-próximo passo.
+Ainda no formato High Five ou ignorados: skills, atalhos, ataques e magias
+(`Attack`, `MagicSkillUse`), mensagens do sistema, efeitos.
 
 ## Forçar o protocolo
 
