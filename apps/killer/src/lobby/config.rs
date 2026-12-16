@@ -17,8 +17,19 @@ impl Default for ServerConfig {
     }
 }
 
+/// Folder for `config.toml` on platforms without HOME/APPDATA (Android: the app's own
+/// external files folder). Set once at startup.
+static BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_base_dir(dir: PathBuf) {
+    let _ = BASE_DIR.set(dir);
+}
+
 impl ServerConfig {
     pub fn path() -> Option<PathBuf> {
+        if let Some(dir) = BASE_DIR.get() {
+            return Some(dir.join(FILE_NAME));
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let base = if cfg!(target_os = "macos") {
             home?.join("Library/Application Support")

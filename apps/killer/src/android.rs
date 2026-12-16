@@ -12,6 +12,7 @@ fn android_main(app: AndroidApp) {
     // easy to reach from the phone's own file manager.
     if let Some(dir) = &dir {
         let _ = std::fs::create_dir_all(dir);
+        lobby::config::set_base_dir(dir.clone());
     }
     let reports: Vec<std::path::PathBuf> =
         dir.iter().cloned().chain([std::path::PathBuf::from("/storage/emulated/0/Download")]).collect();
