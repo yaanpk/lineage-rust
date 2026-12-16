@@ -21,9 +21,12 @@ impl Gpu {
     pub fn new(window: Arc<Window>) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Device(e.to_string()))?;
+        log::info!("gpu: superfície criada");
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|_| RenderError::NoAdapter)?;
+        log::info!("gpu: adaptador {:?}", adapter.get_info());
         let required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
+        log::info!("gpu: dispositivo criado");
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         let size = surface_size(&window);
@@ -39,6 +42,7 @@ impl Gpu {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
+        log::info!("gpu: configurando superfície {config:?}");
         surface.configure(&device, &config);
         let depth = depth_texture(&device, config.width, config.height);
         Ok(Self { adapter, surface, device, queue, config, depth })

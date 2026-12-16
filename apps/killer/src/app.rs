@@ -4222,6 +4222,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        log::info!("janela criada; lendo cursores");
         self.game_cursors = killer_assets::client::Client::open(&self.client_root).ok()
             .and_then(|mut client| client.read_system_file("nwindow.dll").ok())
             .and_then(|bytes| killer_assets::cursor::load(&bytes))
@@ -4238,6 +4239,7 @@ impl ApplicationHandler for App {
             real.height,
             window.scale_factor()
         );
+        log::info!("gpu: criando dispositivo");
         let gpu = match Gpu::new(window.clone()) {
             Ok(g) => g,
             Err(e) => {
@@ -4246,7 +4248,9 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        log::info!("gpu: ok ({:?}); criando renderer", gpu.config.format);
         let renderer = Renderer::new(gpu.device.clone(), gpu.queue.clone(), gpu.config.format);
+        log::info!("renderer: ok");
         let egui = EguiLayer::new(&window, &gpu.device, gpu.config.format);
         log::info!("janela, GPU e pipelines em {:.1?}", self.started.elapsed());
         self.stage = Some(Stage { window, gpu, renderer, egui });
