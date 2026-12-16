@@ -235,8 +235,15 @@ impl Session {
                 }
                 Err(_) => malformed(),
             },
+            hf::OP_AUTH_LOGIN_FAIL if self.classic.is_some() && classic::login_fail_is_success(body) => {
+                (None, Vec::new(), None)
+            }
             hf::OP_AUTH_LOGIN_FAIL => {
-                (Some(SessionEvent::Refused("game server recusou o AuthLogin".into())), Vec::new(), None)
+                let reason = match classic::login_fail_reason(body) {
+                    Some(code) if self.classic.is_some() => format!(" (motivo {code})"),
+                    _ => String::new(),
+                };
+                (Some(SessionEvent::Refused(format!("game server recusou o AuthLogin{reason}"))), Vec::new(), None)
             }
             hf::OP_CHAR_SELECTED => match if self.classic.is_some() {
                 classic::read_character_selected(body)

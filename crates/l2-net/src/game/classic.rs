@@ -46,6 +46,17 @@ pub fn encryption_enabled(body: &[u8]) -> bool {
     body.get(10..14).is_none_or(|flag| flag != [0, 0, 0, 0])
 }
 
+/// `LoginFail` (0x0a) is also how L2JMobius Classic says the `AuthLogin` worked:
+/// `LoginFail.LOGIN_SUCCESS` writes success = -1, reason = 0, right before the character list.
+pub fn login_fail_is_success(body: &[u8]) -> bool {
+    body.get(1..5).is_some_and(|success| i32::from_le_bytes([success[0], success[1], success[2], success[3]]) == -1)
+}
+
+/// Reason code of a real `LoginFail` (1 system error, 2/3 wrong password, 7 account in use...).
+pub fn login_fail_reason(body: &[u8]) -> Option<i32> {
+    body.get(5..9).map(|r| i32::from_le_bytes([r[0], r[1], r[2], r[3]]))
+}
+
 /// High Five shaped key packet built from a Classic one, so the existing cipher code applies.
 pub fn as_high_five_key_packet(body: &[u8]) -> Option<Vec<u8>> {
     key_from_key_packet(body)?;
@@ -355,6 +366,22 @@ mod tests {
         assert!(key_packet_is_protocol_refusal(&refused));
         assert_eq!(key_from_key_packet(&refused), None);
         assert_eq!(key_from_key_packet(&body[..23]), None);
+    }
+
+    #[test]
+    fn login_fail_with_minus_one_is_the_success_notice() {
+        let mut w = Writer::new();
+        w.write_c(0x0a);
+        w.write_d(-1);
+        w.write_d(0);
+        assert!(login_fail_is_success(&w.into_bytes()));
+        let mut w = Writer::new();
+        w.write_c(0x0a);
+        w.write_d(0);
+        w.write_d(7);
+        let refused = w.into_bytes();
+        assert!(!login_fail_is_success(&refused));
+        assert_eq!(login_fail_reason(&refused), Some(7));
     }
 
     #[test]
