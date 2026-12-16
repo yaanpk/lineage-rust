@@ -145,6 +145,8 @@ pub struct Session {
     high_five: bool,
     /// Classic protocol revision (286/306) when the High Five lobby speaks the Classic dialect.
     classic: Option<i32>,
+    /// The player as Classic `UserInfo` blocks have built it so far (they arrive partially).
+    classic_user: Option<l2_net::game::classic_world::ClassicUser>,
 }
 
 impl Session {
@@ -159,11 +161,12 @@ impl Session {
             state: SessionState::AwaitingKey,
             high_five: chronicle == l2_dat::Chronicle::HighFive,
             classic: if chronicle == l2_dat::Chronicle::HighFive { l2_dat::classic_protocol() } else { None },
+            classic_user: None,
         }
     }
 
     pub fn replaying() -> Session {
-        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None }
+        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None, classic_user: None }
     }
 
     pub fn is_high_five(&self) -> bool {
@@ -294,6 +297,9 @@ impl Session {
                 Err(_) => malformed(),
             },
             hf::OP_SERVER_CLOSE => (Some(SessionEvent::ServerClosed), Vec::new(), None),
+            _ if self.classic.is_some() && matches!(self.state, SessionState::Entering | SessionState::InWorld) => {
+                self.on_world_classic(opcode, body)
+            }
             _ if matches!(self.state, SessionState::Entering | SessionState::InWorld) => {
                 match decode_world_high_five(body) {
                     Ok(HighFiveDecoded::UserInfo(head, exp_percent, vitality)) => {
@@ -316,6 +322,59 @@ impl Session {
                 }
             }
             _ => (Some(SessionEvent::Unknown { opcode, size: body.len() }), Vec::new(), None),
+        }
+    }
+
+    /// In-world packets of a Classic server. Only packets whose layout was checked against
+    /// the server are read; the rest are dropped instead of being misread as High Five.
+    fn on_world_classic(&mut self, opcode: u8, body: &[u8]) -> (Option<SessionEvent>, Vec<Vec<u8>>, Option<GameCrypt>) {
+        use l2_net::game::classic_world as cw;
+        use l2_net::game::high_five_world as hw;
+        use l2_net::game::packets as c4;
+        let world = |result: l2_net::wire::Result<WorldEvent>| match result {
+            Ok(event) => (Some(SessionEvent::World(event)), Vec::new(), None),
+            Err(why) => {
+                log::warn!("pacote Classic {opcode:#04x} ({} bytes) malformado: {why}", body.len());
+                (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
+            }
+        };
+        match opcode {
+            cw::OP_USER_INFO => match cw::read_user_info(body, self.classic_user.as_ref()) {
+                Ok(user) => {
+                    let event = user.is_complete().then(|| SessionEvent::UserInfoHighFive {
+                        head: Box::new(user.head.clone()),
+                        exp_percent: user.exp_percent,
+                        vitality: user.vitality,
+                    });
+                    if event.is_some() {
+                        self.state = SessionState::InWorld;
+                    }
+                    self.classic_user = Some(user);
+                    (event, Vec::new(), None)
+                }
+                Err(why) => {
+                    log::warn!("UserInfo Classic ({} bytes) malformado: {why}; início {:02x?}", body.len(), &body[..body.len().min(48)]);
+                    (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
+                }
+            },
+            hw::OP_MOVE_TO_LOCATION => world(c4::read_move_to_location(body).map(WorldEvent::MoveToLocation)),
+            hw::OP_STOP_MOVE => world(c4::read_stop_move(body).map(WorldEvent::StopMove)),
+            hw::OP_VALIDATE_LOCATION => world(c4::read_validate_location(body).map(WorldEvent::ValidateLocation)),
+            hw::OP_TELEPORT_TO_LOCATION => world(c4::read_teleport_to_location(body).map(WorldEvent::TeleportToLocation)),
+            hw::OP_CHANGE_WAIT_TYPE => world(c4::read_change_wait_type(body).map(WorldEvent::ChangeWaitType)),
+            hw::OP_CHANGE_MOVE_TYPE => world(c4::read_change_move_type(body).map(WorldEvent::ChangeMoveType)),
+            hw::OP_AUTO_ATTACK_START => world(c4::read_auto_attack_start(body).map(WorldEvent::AutoAttackStart)),
+            hw::OP_AUTO_ATTACK_STOP => world(c4::read_auto_attack_stop(body).map(WorldEvent::AutoAttackStop)),
+            hw::OP_TARGET_SELECTED => world(c4::read_target_selected(body).map(WorldEvent::TargetSelected)),
+            hw::OP_TARGET_UNSELECTED => world(c4::read_target_unselected(body).map(WorldEvent::TargetUnselected)),
+            hw::OP_SOCIAL_ACTION => world(c4::read_social_action(body).map(WorldEvent::SocialAction)),
+            hw::OP_REVIVE => world(c4::read_revive(body).map(WorldEvent::Revive)),
+            hw::OP_ACTION_FAILED => world(c4::read_action_failed(body).map(WorldEvent::ActionFailed)),
+            hw::OP_DELETE_OBJECT => world(cw::read_delete_object(body).map(WorldEvent::DeleteObject)),
+            _ => {
+                log::debug!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
+                (None, Vec::new(), None)
+            }
         }
     }
 

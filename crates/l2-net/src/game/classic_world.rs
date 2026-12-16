@@ -1,0 +1,556 @@
+//! In-world packets of L2JMobius Classic 3.5 (protocol 286/306).
+//!
+//! `UserInfo` (0x32) is a component packet: a 4 byte mask says which of 28 blocks follow,
+//! and every block but the first and the last starts with its own size (the 2 size bytes
+//! included). The server sends every block after `EnterWorld` and later only the blocks
+//! that changed, so the reader folds each packet into the state it already has.
+//! Block order and contents come from `UserInfo.writeImpl` and the `UserInfoType` enum.
+
+use super::packets::{DeleteObject, PAPERDOLL_SLOTS, PaperdollSlot, UserInfoHead, UserSocial, UserStats};
+use crate::wire::{Reader, Result, WireError};
+
+pub const OP_USER_INFO: u8 = 0x32;
+
+/// `UserInfoType` ordinals, in the order the blocks are written.
+pub mod block {
+    pub const RELATION: usize = 0;
+    pub const BASIC_INFO: usize = 1;
+    pub const BASE_STATS: usize = 2;
+    pub const MAX_HPCPMP: usize = 3;
+    pub const CURRENT_HPMPCP_EXP_SP: usize = 4;
+    pub const ENCHANT_LEVEL: usize = 5;
+    pub const APPEARANCE: usize = 6;
+    pub const STATUS: usize = 7;
+    pub const STATS: usize = 8;
+    pub const ELEMENTALS: usize = 9;
+    pub const POSITION: usize = 10;
+    pub const SPEED: usize = 11;
+    pub const MULTIPLIER: usize = 12;
+    pub const COL_RADIUS_HEIGHT: usize = 13;
+    pub const ATK_ELEMENTAL: usize = 14;
+    pub const CLAN: usize = 15;
+    pub const SOCIAL: usize = 16;
+    pub const VITA_FAME: usize = 17;
+    pub const SLOTS: usize = 18;
+    pub const MOVEMENTS: usize = 19;
+    pub const COLOR: usize = 20;
+    pub const INVENTORY_LIMIT: usize = 21;
+    pub const TRUE_HERO: usize = 22;
+    pub const ATT_SPIRITS: usize = 23;
+    pub const RANKING: usize = 24;
+    pub const STAT_POINTS: usize = 25;
+    pub const STAT_ABILITIES: usize = 26;
+    /// Last block, written without a size: it is never followed by another one.
+    pub const ELIXIR_USED: usize = 27;
+    pub const COUNT: usize = 28;
+}
+
+/// The player as the Classic `UserInfo` packets have described it so far.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassicUser {
+    pub head: UserInfoHead,
+    pub exp: i64,
+    pub sp: i64,
+    pub exp_percent: f64,
+    pub vitality: i32,
+    pub base_class_id: i32,
+    pub title_color: i32,
+    pub running: bool,
+    pub pvp_kills: i32,
+    pub relation: i32,
+    /// Blocks seen at least once: the head is only complete once BASIC_INFO and POSITION came.
+    pub seen: u32,
+}
+
+impl ClassicUser {
+    pub fn new(object_id: i32) -> Self {
+        Self {
+            head: blank_head(object_id),
+            exp: 0,
+            sp: 0,
+            exp_percent: 0.0,
+            vitality: 0,
+            base_class_id: 0,
+            title_color: 0,
+            running: true,
+            pvp_kills: 0,
+            relation: 0,
+            seen: 0,
+        }
+    }
+
+    /// Has the player's identity and position arrived, so the world can be shown?
+    pub fn is_complete(&self) -> bool {
+        let needed = (1 << block::BASIC_INFO) | (1 << block::POSITION);
+        self.seen & needed == needed
+    }
+}
+
+/// Is block `index` present in the 4 byte mask? Bit 0x80 of byte 0 is block 0.
+pub fn mask_has(mask: &[u8], index: usize) -> bool {
+    mask.get(index >> 3).is_some_and(|byte| byte & (0x80 >> (index & 7)) != 0)
+}
+
+/// Reads one `UserInfo` and folds it into `previous` (or a fresh player for a new object).
+pub fn read_user_info(body: &[u8], previous: Option<&ClassicUser>) -> Result<ClassicUser> {
+    let mut r = Reader::new(body);
+    if r.read_c()? != OP_USER_INFO {
+        return Err(WireError::Short);
+    }
+    let object_id = r.read_d()?;
+    let _init_size = r.read_d()?;
+    let block_count = usize::from(r.read_h()?);
+    let mask = r.read_b(block_count.div_ceil(8))?.to_vec();
+    let mut user = match previous {
+        Some(user) if user.head.object_id == object_id => user.clone(),
+        _ => ClassicUser::new(object_id),
+    };
+    for index in 0..block_count.min(block::COUNT) {
+        if !mask_has(&mask, index) {
+            continue;
+        }
+        match index {
+            block::RELATION => user.relation = r.read_d()?,
+            block::ELIXIR_USED => break,
+            _ => {
+                let size = usize::from(r.read_h()?);
+                let content = r.read_b(size.checked_sub(2).ok_or(WireError::Short)?)?;
+                apply_block(&mut user, index, content)?;
+            }
+        }
+        user.seen |= 1 << index;
+    }
+    Ok(user)
+}
+
+fn apply_block(user: &mut ClassicUser, index: usize, content: &[u8]) -> Result<()> {
+    let mut r = Reader::new(content);
+    let head = &mut user.head;
+    match index {
+        block::BASIC_INFO => {
+            head.name = read_sized_string(&mut r)?;
+            head.builder_level = i32::from(r.read_c()?);
+            head.race = i32::from(r.read_c()?);
+            head.sex = i32::from(r.read_c()?);
+            user.base_class_id = r.read_d()?;
+            head.class_id = r.read_d()?;
+            head.level = r.read_d()?;
+        }
+        block::BASE_STATS => {
+            let stats = &mut head.stats;
+            stats.str_ = i32::from(r.read_h()?);
+            stats.dex = i32::from(r.read_h()?);
+            stats.con = i32::from(r.read_h()?);
+            stats.int_ = i32::from(r.read_h()?);
+            stats.wit = i32::from(r.read_h()?);
+            stats.men = i32::from(r.read_h()?);
+        }
+        block::MAX_HPCPMP => {
+            head.max_hp = r.read_d()?;
+            head.max_mp = r.read_d()?;
+            head.max_cp = r.read_d()?;
+        }
+        block::CURRENT_HPMPCP_EXP_SP => {
+            head.hp = r.read_d()?;
+            head.mp = r.read_d()?;
+            head.cp = r.read_d()?;
+            user.sp = r.read_q()?;
+            user.exp = r.read_q()?;
+            user.exp_percent = r.read_f()?;
+            head.stats.sp = i32::try_from(user.sp).unwrap_or(i32::MAX);
+            head.exp = i32::try_from(user.exp).unwrap_or(i32::MAX);
+        }
+        block::ENCHANT_LEVEL => head.enchant_effect = r.read_c()?,
+        block::APPEARANCE => {
+            head.hair_style = r.read_d()?;
+            head.hair_color = r.read_d()?;
+            head.face = r.read_d()?;
+        }
+        block::STATUS => {
+            head.social.mount_type = r.read_c()?;
+            head.social.private_store = r.read_c()?;
+            head.social.dwarven_craft = r.read_c()? != 0;
+        }
+        block::STATS => {
+            r.read_h()?; // weapon type flag
+            let stats = &mut head.stats;
+            stats.p_atk = r.read_d()?;
+            stats.atk_spd = r.read_d()?;
+            stats.p_def = r.read_d()?;
+            stats.evasion = r.read_d()?;
+            stats.accuracy = r.read_d()?;
+            stats.critical = r.read_d()?;
+            stats.m_atk = r.read_d()?;
+            stats.cast_spd = r.read_d()?;
+            r.read_d()?; // physical attack speed again
+            r.read_d()?; // magic evasion
+            stats.m_def = r.read_d()?;
+        }
+        block::POSITION => {
+            head.x = r.read_d()?;
+            head.y = r.read_d()?;
+            head.z = r.read_d()?;
+        }
+        block::SPEED => {
+            head.run_speed = i32::from(r.read_h()?);
+            head.walk_speed = i32::from(r.read_h()?);
+            head.swim_run_speed = i32::from(r.read_h()?);
+            head.swim_walk_speed = i32::from(r.read_h()?);
+        }
+        block::MULTIPLIER => {
+            head.speed_multiplier = r.read_f()?;
+            head.attack_speed_multiplier = r.read_f()?;
+        }
+        block::COL_RADIUS_HEIGHT => {
+            head.collision_radius = r.read_f()?;
+            head.collision_height = r.read_f()?;
+        }
+        block::CLAN => {
+            head.title = read_sized_string(&mut r)?;
+            r.read_h()?; // pledge type
+            head.social.clan_id = r.read_d()?;
+            r.read_d()?; // large crest
+            head.social.clan_crest_id = r.read_d()?;
+            r.read_d()?; // clan privileges
+            r.read_c()?; // clan leader
+            head.social.ally_id = r.read_d()?;
+            head.social.ally_crest_id = r.read_d()?;
+        }
+        block::SOCIAL => {
+            head.pvp_flag = i32::from(r.read_c()?);
+            head.karma = r.read_d()?;
+            r.read_c()?; // noble
+            r.read_c()?; // hero
+            r.read_c()?; // pledge class
+            head.social.pk_kills = r.read_d()?;
+            user.pvp_kills = r.read_d()?;
+        }
+        block::VITA_FAME => user.vitality = r.read_d()?,
+        block::MOVEMENTS => {
+            r.read_c()?;
+            user.running = r.read_c()? != 0;
+        }
+        block::COLOR => {
+            head.name_color = r.read_d()?;
+            user.title_color = r.read_d()?;
+        }
+        block::INVENTORY_LIMIT => {
+            r.read_h()?;
+            r.read_h()?;
+            head.inventory_limit = i32::from(r.read_h()?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
+pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    Ok(DeleteObject { object_id })
+}
+
+/// `WriteBuffer.writeSizedString`: a 16 bit character count, then UTF-16LE, no terminator.
+fn read_sized_string(r: &mut Reader) -> Result<String> {
+    let chars = usize::from(r.read_h()?);
+    let bytes = r.read_b(chars * 2)?;
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn blank_head(object_id: i32) -> UserInfoHead {
+    UserInfoHead {
+        abnormal_effect: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        heading: 0,
+        object_id,
+        name: String::new(),
+        race: 0,
+        sex: 0,
+        class_id: 0,
+        level: 1,
+        exp: 0,
+        max_hp: 1,
+        hp: 1,
+        max_mp: 1,
+        mp: 1,
+        pvp_flag: 0,
+        karma: 0,
+        run_speed: 120,
+        walk_speed: 80,
+        swim_run_speed: 50,
+        swim_walk_speed: 50,
+        speed_multiplier: 1.0,
+        attack_speed_multiplier: 1.0,
+        collision_radius: 9.0,
+        collision_height: 23.0,
+        hair_style: 0,
+        hair_color: 0,
+        face: 0,
+        builder_level: 0,
+        title: String::new(),
+        max_cp: 0,
+        cp: 0,
+        stats: UserStats::default(),
+        paperdoll: [PaperdollSlot::default(); PAPERDOLL_SLOTS],
+        inventory_limit: 80,
+        name_color: 0x00ff_ffff,
+        social: UserSocial::default(),
+        enchant_effect: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::Writer;
+
+    fn sized(w: &mut Writer, text: &str) {
+        w.write_h(text.encode_utf16().count() as u16);
+        for unit in text.encode_utf16() {
+            w.write_h(unit);
+        }
+    }
+
+    /// Builds a `UserInfo` the way `writeImpl` does: header, mask, then each chosen block.
+    fn user_info(object_id: i32, blocks: &[usize], name: &str) -> Vec<u8> {
+        let mut mask = [0u8; 4];
+        for &b in blocks {
+            mask[b >> 3] |= 0x80 >> (b & 7);
+        }
+        let mut w = Writer::new();
+        w.write_c(OP_USER_INFO);
+        w.write_d(object_id);
+        w.write_d(0);
+        w.write_h(28);
+        w.write_b(&mask);
+        for index in 0..block::COUNT {
+            if !blocks.contains(&index) {
+                continue;
+            }
+            match index {
+                block::RELATION => w.write_d(7),
+                block::BASIC_INFO => {
+                    w.write_h(23 + 2 * name.encode_utf16().count() as u16);
+                    sized(&mut w, name);
+                    w.write_c(0);
+                    w.write_c(4); // dwarf
+                    w.write_c(0);
+                    w.write_d(53);
+                    w.write_d(57);
+                    w.write_d(81);
+                    w.write_d(57);
+                }
+                block::BASE_STATS => {
+                    w.write_h(18);
+                    for v in [39, 29, 45, 20, 10, 27, 0, 0] {
+                        w.write_h(v);
+                    }
+                }
+                block::MAX_HPCPMP => {
+                    w.write_h(14);
+                    w.write_d(5503);
+                    w.write_d(3715);
+                    w.write_d(1656);
+                }
+                block::CURRENT_HPMPCP_EXP_SP => {
+                    w.write_h(38);
+                    w.write_d(3396);
+                    w.write_d(2701);
+                    w.write_d(1656);
+                    w.write_q(9_000_000_000);
+                    w.write_q(1_234_567_890_123);
+                    w.write_f(0.5);
+                }
+                block::ENCHANT_LEVEL => {
+                    w.write_h(4);
+                    w.write_c(16);
+                    w.write_c(0);
+                }
+                block::APPEARANCE => {
+                    w.write_h(15);
+                    w.write_d(1);
+                    w.write_d(2);
+                    w.write_d(0);
+                    w.write_c(1);
+                }
+                block::STATUS => {
+                    w.write_h(6);
+                    w.write_c(0);
+                    w.write_c(0);
+                    w.write_c(0);
+                    w.write_c(0);
+                }
+                block::STATS => {
+                    w.write_h(64);
+                    w.write_h(20);
+                    for v in [1000, 400, 800, 90, 100, 120, 600, 333, 400, 50, 700, 30, 40, 0, 0] {
+                        w.write_d(v);
+                    }
+                }
+                block::POSITION => {
+                    w.write_h(18);
+                    w.write_d(-71_338);
+                    w.write_d(258_271);
+                    w.write_d(-3_104);
+                    w.write_d(0);
+                }
+                block::SPEED => {
+                    w.write_h(18);
+                    for v in [140, 90, 60, 60, 0, 0, 140, 90] {
+                        w.write_h(v);
+                    }
+                }
+                block::MULTIPLIER => {
+                    w.write_h(18);
+                    w.write_f(1.1);
+                    w.write_f(1.2);
+                }
+                block::COL_RADIUS_HEIGHT => {
+                    w.write_h(18);
+                    w.write_f(9.0);
+                    w.write_f(18.0);
+                }
+                block::CLAN => {
+                    let title = "L2 EQUINOX";
+                    w.write_h(2 + 2 + 2 * title.len() as u16 + 2 + 4 * 4 + 1 + 4 * 2 + 1);
+                    sized(&mut w, title);
+                    w.write_h(0);
+                    w.write_d(5);
+                    w.write_d(0);
+                    w.write_d(6);
+                    w.write_d(0);
+                    w.write_c(0);
+                    w.write_d(0);
+                    w.write_d(0);
+                    w.write_c(0);
+                }
+                block::SOCIAL => {
+                    w.write_h(30);
+                    w.write_c(1);
+                    w.write_d(-10);
+                    w.write_c(0);
+                    w.write_c(0);
+                    w.write_c(0);
+                    w.write_d(23);
+                    w.write_d(184);
+                    w.write_h(0);
+                    w.write_h(0);
+                    w.write_d(0);
+                    w.write_d(0);
+                }
+                block::VITA_FAME => {
+                    w.write_h(19);
+                    w.write_d(140_000);
+                    w.write_c(0);
+                    w.write_d(0);
+                    w.write_d(0);
+                    w.write_c(0);
+                    w.write_h(0);
+                    w.write_c(0);
+                }
+                block::MOVEMENTS => {
+                    w.write_h(4);
+                    w.write_c(0);
+                    w.write_c(1);
+                }
+                block::COLOR => {
+                    w.write_h(10);
+                    w.write_d(0xffffff);
+                    w.write_d(0xffff77);
+                }
+                block::INVENTORY_LIMIT => {
+                    w.write_h(13);
+                    w.write_h(0);
+                    w.write_h(0);
+                    w.write_h(120);
+                    w.write_b(&[0; 5]);
+                }
+                block::ELIXIR_USED => {
+                    w.write_d(0);
+                    w.write_h(0);
+                }
+                _ => {
+                    // Blocks this reader skips: an opaque body of the advertised size.
+                    w.write_h(6);
+                    w.write_d(0x1234_5678);
+                }
+            }
+        }
+        w.into_bytes()
+    }
+
+    #[test]
+    fn mask_bits_run_from_the_high_bit() {
+        assert!(mask_has(&[0x80, 0, 0, 0], block::RELATION));
+        assert!(mask_has(&[0x40, 0, 0, 0], block::BASIC_INFO));
+        assert!(mask_has(&[0, 0x20, 0, 0], block::POSITION));
+        assert!(mask_has(&[0, 0, 0, 0x10], block::ELIXIR_USED));
+        assert!(!mask_has(&[0xff], 9));
+    }
+
+    #[test]
+    fn full_user_info_after_enter_world() {
+        let all: Vec<usize> = (0..block::COUNT).collect();
+        let user = read_user_info(&user_info(268_480_000, &all, "Inacio"), None).unwrap();
+        assert!(user.is_complete());
+        let head = &user.head;
+        assert_eq!(head.object_id, 268_480_000);
+        assert_eq!(head.name, "Inacio");
+        assert_eq!((head.race, head.class_id, head.level), (4, 57, 81));
+        assert_eq!(user.base_class_id, 53);
+        assert_eq!((head.max_hp, head.max_mp, head.max_cp), (5503, 3715, 1656));
+        assert_eq!((head.hp, head.mp, head.cp), (3396, 2701, 1656));
+        assert_eq!(user.exp, 1_234_567_890_123);
+        assert_eq!(head.exp, i32::MAX);
+        assert_eq!(user.exp_percent, 0.5);
+        assert_eq!((head.x, head.y, head.z), (-71_338, 258_271, -3_104));
+        assert_eq!((head.run_speed, head.walk_speed), (140, 90));
+        assert_eq!(head.speed_multiplier, 1.1);
+        assert_eq!(head.collision_height, 18.0);
+        assert_eq!(head.title, "L2 EQUINOX");
+        assert_eq!(head.social.clan_id, 5);
+        assert_eq!(head.social.pk_kills, 23);
+        assert_eq!(user.pvp_kills, 184);
+        assert_eq!(head.karma, -10);
+        assert_eq!(user.vitality, 140_000);
+        assert_eq!(head.inventory_limit, 120);
+        assert_eq!(head.stats.p_atk, 1000);
+        assert_eq!(head.stats.m_def, 700);
+        assert_eq!(head.stats.str_, 39);
+        assert_eq!(head.enchant_effect, 16);
+        assert_eq!(user.relation, 7);
+    }
+
+    #[test]
+    fn partial_update_keeps_what_it_does_not_carry() {
+        let all: Vec<usize> = (0..block::COUNT).collect();
+        let first = read_user_info(&user_info(1, &all, "Inacio"), None).unwrap();
+        let mut update = user_info(1, &[block::CURRENT_HPMPCP_EXP_SP], "");
+        // Only HP changes: patch the first int of the block.
+        let hp_at = 1 + 4 + 4 + 2 + 4 + 2;
+        update[hp_at..hp_at + 4].copy_from_slice(&100i32.to_le_bytes());
+        let second = read_user_info(&update, Some(&first)).unwrap();
+        assert_eq!(second.head.hp, 100);
+        assert_eq!(second.head.name, "Inacio");
+        assert_eq!((second.head.x, second.head.level), (first.head.x, 81));
+        let partial_only = read_user_info(&update, None).unwrap();
+        assert!(!partial_only.is_complete());
+    }
+
+    #[test]
+    fn another_object_starts_fresh_and_truncation_is_an_error() {
+        let all: Vec<usize> = (0..block::COUNT).collect();
+        let first = read_user_info(&user_info(1, &all, "A"), None).unwrap();
+        let other = read_user_info(&user_info(2, &[block::POSITION], ""), Some(&first)).unwrap();
+        assert_eq!(other.head.name, "");
+        let full = user_info(1, &all, "A");
+        for end in [5, 15, 40, full.len() - 7] {
+            assert!(read_user_info(&full[..end], None).is_err(), "cortado em {end}");
+        }
+    }
+}

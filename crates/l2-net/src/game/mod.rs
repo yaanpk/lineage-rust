@@ -1,5 +1,6 @@
 mod crypt;
 pub mod classic;
+pub mod classic_world;
 pub mod high_five;
 pub mod high_five_world;
 pub mod names;
