@@ -16,9 +16,10 @@ jobs:
       - name: cargo-apk
         run: cargo install cargo-apk --locked --version 0.10.0
       - name: Chave de assinatura
+        # Chave fixa versionada no repositório: todo APK sai com a mesma assinatura, então
+        # uma versão nova instala por cima da anterior sem apagar os arquivos do cliente.
         run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/killer.jks" -storepass killer123 -keypass killer123 -alias killer -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Killer"
-          echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/killer.jks" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE=$GITHUB_WORKSPACE/.github/killer-debug.jks" >> "$GITHUB_ENV"
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=killer123" >> "$GITHUB_ENV"
       - name: APK
         run: |
