@@ -210,7 +210,7 @@ pub fn chronicle_from_evidence(licensee: Option<u16>, has_interface_xdat: bool) 
 }
 
 pub fn detect_chronicle(root: &Path) -> l2_dat::Chronicle {
-    let system = root.join("system");
+    let system = child_dir(&root, "system");
     let licensee = ["Core.u", "Engine.u", "Fire.u"].iter().find_map(|name| package_licensee(&system, name));
     let chronicle = chronicle_from_evidence(licensee, find_file_by_name(&system, "interface.xdat").is_some());
     if chronicle == l2_dat::Chronicle::HighFive && is_classic_client(&system) {
@@ -245,8 +245,8 @@ impl Client {
             Some((base, _)) => Catalog::open_with_fallback(root, base),
             None => Catalog::open(root),
         };
-        if let Some(path) = find_file_by_name(&root.join("system"), "Engine.u")
-            .or_else(|| base.as_ref().and_then(|(base, _)| find_file_by_name(&base.join("system"), "Engine.u")))
+        if let Some(path) = find_file_by_name(&child_dir(&root, "system"), "Engine.u")
+            .or_else(|| base.as_ref().and_then(|(base, _)| find_file_by_name(&child_dir(&base, "system"), "Engine.u")))
         {
             catalog.register_package("Engine", &path);
         }
@@ -278,7 +278,7 @@ impl Client {
     }
 
     pub fn level_path(&self, tile: &str) -> Result<PathBuf, AssetError> {
-        find_file(&self.root.join("maps"), tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
+        find_file(&child_dir(&self.root, "maps"), tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
     }
 
     pub fn load_level(&mut self, tile: &str) -> Result<LoadedLevel, AssetError> {
@@ -310,7 +310,7 @@ impl Client {
 
     fn data_root(&self, name: &str) -> Option<&(PathBuf, l2_dat::Chronicle)> {
         let base = self.base.as_ref()?;
-        (name.to_ascii_lowercase().ends_with(".dat") && find_file_by_name(&base.0.join("system"), name).is_some()).then_some(base)
+        (name.to_ascii_lowercase().ends_with(".dat") && find_file_by_name(&child_dir(&base.0, "system"), name).is_some()).then_some(base)
     }
 
     fn chronicle_of(&self, name: &str) -> l2_dat::Chronicle {
@@ -318,15 +318,15 @@ impl Client {
             return base.1;
         }
         match &self.base {
-            Some(base) if find_file_by_name(&self.root.join("system"), name).is_none() => base.1,
+            Some(base) if find_file_by_name(&child_dir(&self.root, "system"), name).is_none() => base.1,
             _ => self.chronicle,
         }
     }
 
     pub fn read_system_file(&mut self, name: &str) -> Result<Vec<u8>, AssetError> {
         let root = self.data_root(name).map_or_else(|| self.root.clone(), |base| base.0.clone());
-        let path = find_file_by_name(&root.join("system"), name)
-            .or_else(|| self.base.as_ref().and_then(|base| find_file_by_name(&base.0.join("system"), name)))
+        let path = find_file_by_name(&child_dir(&root, "system"), name)
+            .or_else(|| self.base.as_ref().and_then(|base| find_file_by_name(&child_dir(&base.0, "system"), name)))
             .ok_or_else(|| AssetError::NotFound(format!("system/{name}")))?;
         let raw = fs::read(&path)?;
         let file = l2_crypto::decrypt(&raw, &path).map_err(|e| AssetError::Crypto(format!("{e:?}")))?;
@@ -576,7 +576,7 @@ impl Client {
         { killer_platform::set_setting(name,text.into()).map_err(|e|std::io::Error::new(std::io::ErrorKind::PermissionDenied,e))?; Ok(()) }
         #[cfg(not(target_arch = "wasm32"))]
         {
-        let system = self.root.join("system");
+        let system = child_dir(&self.root, "system");
         let path = find_file_by_name(&system, name).unwrap_or_else(|| system.join(name));
         fs::write(&path, text.as_bytes())?;
         Ok(())
@@ -605,7 +605,7 @@ impl Client {
     }
 
     pub fn client_language(&mut self) -> crate::language::ClientLanguage {
-        let localization = self.base.as_ref().and_then(|base| find_file_by_name(&base.0.join("system"), LOCALIZATION_INI)).and_then(|path| {
+        let localization = self.base.as_ref().and_then(|base| find_file_by_name(&child_dir(&base.0, "system"), LOCALIZATION_INI)).and_then(|path| {
             let raw = fs::read(&path).ok()?;
             Some(decode_text(&l2_crypto::decrypt(&raw, &path).ok()?))
         });
@@ -749,6 +749,19 @@ fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {
         p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem))
             && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension))
     })
+}
+
+/// `root/name`, matching the folder name without regard to case: Windows copies keep
+/// `Maps` or `System`, and Android storage is case-sensitive.
+pub fn child_dir(root: &Path, name: &str) -> PathBuf {
+    fs::read_dir(root)
+        .ok()
+        .and_then(|entries| {
+            entries.flatten().map(|e| e.path()).find(|p| {
+                p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)) && killer_platform::is_dir(p)
+            })
+        })
+        .unwrap_or_else(|| root.join(name))
 }
 
 fn find_file_by_name(dir: &Path, name: &str) -> Option<PathBuf> {

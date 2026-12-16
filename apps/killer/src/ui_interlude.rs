@@ -57,7 +57,7 @@ const NATIVE_TEXTURES: [&str; 10] = [
 ];
 
 fn own_sysstrings(client: &Client) -> HashMap<u32, String> {
-    let path = client.root().join("system").join(SYSSTRING_FILE);
+    let path = killer_assets::client::child_dir(client.root(), "system").join(SYSSTRING_FILE);
     let Ok(raw) = std::fs::read(&path) else { return HashMap::new() };
     let Ok(body) = l2_crypto::decrypt(&raw, &path) else { return HashMap::new() };
     l2_dat::sysstring::read(&body).map(|rows| rows.into_iter().map(|row| (row.id, row.text)).collect()).unwrap_or_default()
