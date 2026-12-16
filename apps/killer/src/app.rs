@@ -355,6 +355,8 @@ pub struct App {
     joystick: crate::joystick::Joystick,
     touch_hud: crate::touch_hud::TouchHud,
     joystick_sent: Option<(Instant, (f32, f32))>,
+    /// Last press of the phone's Back button: a second press within 2 s closes the app.
+    back_pressed_at: Option<Instant>,
     quit: bool,
     started: Instant,
     first_frame: bool,
@@ -526,6 +528,7 @@ impl App {
             joystick: Default::default(),
             touch_hud: Default::default(),
             joystick_sent: None,
+            back_pressed_at: None,
             quit: false,
             started: Instant::now(),
             first_frame: true,
@@ -4274,6 +4277,28 @@ impl ApplicationHandler for App {
                 WindowEvent::Resized(_) => splash.resize(),
                 WindowEvent::CloseRequested => event_loop.exit(),
                 _ => {}
+            }
+            return;
+        }
+        if let WindowEvent::KeyboardInput {
+            event:
+                KeyEvent {
+                    logical_key: winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack),
+                    state: ElementState::Pressed,
+                    repeat: false,
+                    ..
+                },
+            ..
+        } = &event
+        {
+            let now = Instant::now();
+            if self.back_pressed_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(2)) {
+                log::info!("voltar duas vezes: fechando");
+                self.save_windows_info();
+                event_loop.exit();
+            } else {
+                log::info!("voltar: aperte de novo em 2 s para sair");
+                self.back_pressed_at = Some(now);
             }
             return;
         }

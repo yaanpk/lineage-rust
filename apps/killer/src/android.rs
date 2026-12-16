@@ -26,6 +26,8 @@ fn android_main(app: AndroidApp) {
     log::info!("event loop: {}", if event_loop.is_ok() { "ok" } else { "falhou" });
     run(Args { client, ..Args::default() }, event_loop);
     log::info!("run terminou");
+    // NativeActivity stays on screen (black) after android_main returns; leave for real.
+    std::process::exit(0);
 }
 
 /// Logs to logcat and, line by line with a flush each time, to `path`, so the last line

@@ -278,7 +278,15 @@ impl Client {
     }
 
     pub fn level_path(&self, tile: &str) -> Result<PathBuf, AssetError> {
-        find_file(&child_dir(&self.root, "maps"), tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
+        let maps = child_dir(&self.root, "maps");
+        // Classic clients keep the current-era map (`22_22.unr`, with the airship over
+        // Giran) next to the Classic one (`22_22_Classic.unr`) that the game really uses.
+        if l2_dat::classic_protocol().is_some()
+            && let Some(path) = find_file(&maps, &format!("{tile}_Classic"), "unr")
+        {
+            return Ok(path);
+        }
+        find_file(&maps, tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
     }
 
     pub fn load_level(&mut self, tile: &str) -> Result<LoadedLevel, AssetError> {
