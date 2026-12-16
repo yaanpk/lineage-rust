@@ -115,6 +115,12 @@ pub struct Splash {
 
 impl Splash {
     pub fn open(event_loop: &ActiveEventLoop, client_root: &Path) -> Option<Self> {
+        // Android and iOS give the app a single native window: a splash drawn into it keeps
+        // the surface connected, and the game's Vulkan surface then fails with
+        // ERROR_NATIVE_WINDOW_IN_USE_KHR.
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return None;
+        }
         let image = load(client_root)?;
         let mut attributes = Window::default_attributes()
             .with_title("Lineage II")
