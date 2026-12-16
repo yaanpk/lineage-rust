@@ -643,6 +643,152 @@ pub fn paperdoll_from_items<'a>(items: impl IntoIterator<Item = &'a super::packe
     paperdoll
 }
 
+pub const OP_CHAR_INFO: u8 = 0x31;
+/// `CharInfo.PAPERDOLL_ORDER`: under, head, right hand, left hand, gloves, chest, legs,
+/// feet, cloak, right hand again (for two-handed), hair, hair 2.
+const CHAR_INFO_PAPERDOLL: usize = 12;
+/// `ServerPacket.PAPERDOLL_ORDER_AUGMENT` (right hand, left hand, right hand).
+const CHAR_INFO_AUGMENTS: usize = 3;
+/// `ServerPacket.PAPERDOLL_ORDER_VISUAL_ID`.
+const CHAR_INFO_VISUALS: usize = 9;
+
+/// Another player (`CharInfo`, 0x31) as L2JMobius Classic writes it. Only the part the
+/// world uses is read; everything after the name color is left alone.
+pub fn read_char_info(body: &[u8]) -> Result<super::packets::CharInfo> {
+    use super::packets::{EQUIP_HAIR, EQUIP_LRHAND, VISIBLE_EQUIP_SLOTS};
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_c()?;
+    let x = r.read_d()?;
+    let y = r.read_d()?;
+    let z = r.read_d()?;
+    r.read_d()?; // vehicle
+    let object_id = r.read_d()?;
+    let name = r.read_s()?;
+    let race = i32::from(r.read_h()?);
+    let sex = i32::from(r.read_c()?);
+    let class_id = r.read_d()?;
+    let mut paperdoll = [0i32; CHAR_INFO_PAPERDOLL];
+    for slot in &mut paperdoll {
+        *slot = r.read_d()?;
+    }
+    r.read_b(8 * CHAR_INFO_AUGMENTS)?;
+    let enchant_effect = r.read_c()?;
+    r.read_b(4 * CHAR_INFO_VISUALS)?;
+    let mut equipped = [0i32; VISIBLE_EQUIP_SLOTS];
+    equipped[..EQUIP_LRHAND].copy_from_slice(&paperdoll[..EQUIP_LRHAND]);
+    equipped[EQUIP_HAIR] = paperdoll[10];
+    let pvp_flag = i32::from(r.read_c()?);
+    let karma = r.read_d()?;
+    let m_atk_speed = r.read_d()?;
+    let p_atk_speed = r.read_d()?;
+    let run_speed = i32::from(r.read_h()?);
+    let walk_speed = i32::from(r.read_h()?);
+    let swim_run_speed = i32::from(r.read_h()?);
+    let swim_walk_speed = i32::from(r.read_h()?);
+    let fly_run_speed = i32::from(r.read_h()?);
+    let fly_walk_speed = i32::from(r.read_h()?);
+    r.read_h()?;
+    r.read_h()?;
+    let speed_multiplier = r.read_f()?;
+    let attack_speed_multiplier = r.read_f()?;
+    let collision_radius = r.read_f()?;
+    let collision_height = r.read_f()?;
+    let hair_style = r.read_d()?;
+    let hair_color = r.read_d()?;
+    let face = r.read_d()?;
+    let title = r.read_s()?;
+    let clan_id = r.read_d()?;
+    let clan_crest_id = r.read_d()?;
+    let ally_id = r.read_d()?;
+    let ally_crest_id = r.read_d()?;
+    let standing = r.read_c()? != 0;
+    let running = r.read_c()? != 0;
+    let in_combat = r.read_c()? != 0;
+    let alike_dead = r.read_c()? != 0;
+    let invisible = r.read_c()? != 0;
+    let mount_type = r.read_c()?;
+    let store_type = r.read_c()?;
+    let cubics = (0..r.read_h()?).map(|_| r.read_h()).collect::<Result<Vec<_>>>()?;
+    let finding_party = r.read_c()?;
+    r.read_c()?; // water or flying
+    let recommendations_received = i32::from(r.read_h()?);
+    let mount_npc_id = r.read_d()?;
+    let active_class_id = r.read_d()?;
+    r.read_d()?;
+    let enchant = r.read_c()?;
+    let team = r.read_c()?;
+    let large_crest_id = r.read_d()?;
+    let noble = r.read_c()?;
+    let hero = r.read_c()?;
+    let fishing = r.read_c()?;
+    let fish_x = r.read_d()?;
+    let fish_y = r.read_d()?;
+    let fish_z = r.read_d()?;
+    let name_color = r.read_d()?;
+    let heading = r.read_d()?;
+    Ok(super::packets::CharInfo {
+        x,
+        y,
+        z,
+        heading,
+        object_id,
+        name,
+        race,
+        sex,
+        class_id,
+        equipped,
+        pvp_flag,
+        karma,
+        m_atk_speed,
+        p_atk_speed,
+        run_speed,
+        walk_speed,
+        swim_run_speed,
+        swim_walk_speed,
+        ground_run_speed: run_speed,
+        ground_walk_speed: walk_speed,
+        fly_run_speed,
+        fly_walk_speed,
+        speed_multiplier,
+        attack_speed_multiplier,
+        collision_radius,
+        collision_height,
+        hair_style,
+        hair_color,
+        face,
+        title,
+        clan_id,
+        clan_crest_id,
+        ally_id,
+        ally_crest_id,
+        sitting: !standing,
+        running,
+        in_combat,
+        alike_dead,
+        invisible,
+        mount_type,
+        store_type,
+        cubics,
+        finding_party,
+        abnormal_effect: 0,
+        recommendations_left: 0,
+        recommendations_received,
+        mount_npc_id,
+        active_class_id,
+        enchant_effect: enchant.max(enchant_effect),
+        team,
+        large_crest_id,
+        noble,
+        hero,
+        fishing,
+        fish_x,
+        fish_y,
+        fish_z,
+        name_color,
+    })
+}
+
 /// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
 pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     let mut r = Reader::new(body);
@@ -1050,6 +1196,76 @@ mod tests {
         assert_eq!(doll[PAPERDOLL_R_HAND].item_id, 2);
         assert_eq!(doll[PAPERDOLL_CHEST].object_id, 2);
         assert_eq!((doll[PAPERDOLL_R_FINGER].item_id, doll[PAPERDOLL_L_FINGER].item_id), (875, 876));
+    }
+
+    #[test]
+    fn reads_another_player() {
+        let mut w = Writer::new();
+        w.write_c(OP_CHAR_INFO);
+        w.write_c(0);
+        for v in [1, 2, 3, 0, 77] {
+            w.write_d(v);
+        }
+        w.write_s("Gait");
+        w.write_h(4);
+        w.write_c(1);
+        w.write_d(53);
+        for slot in 0..CHAR_INFO_PAPERDOLL as i32 {
+            w.write_d(100 + slot);
+        }
+        w.write_b(&[0; 8 * CHAR_INFO_AUGMENTS]);
+        w.write_c(3);
+        w.write_b(&[0; 4 * CHAR_INFO_VISUALS]);
+        w.write_c(1);
+        w.write_d(-5);
+        w.write_d(333);
+        w.write_d(400);
+        for v in [140, 90, 60, 60, 0, 0, 0, 0] {
+            w.write_h(v);
+        }
+        for v in [1.1, 1.2, 9.0, 18.0] {
+            w.write_f(v);
+        }
+        for v in [1, 2, 0] {
+            w.write_d(v);
+        }
+        w.write_s("titulo");
+        for v in [5, 6, 0, 0] {
+            w.write_d(v);
+        }
+        for v in [1, 1, 0, 0, 0, 0, 0] {
+            w.write_c(v);
+        }
+        w.write_h(1);
+        w.write_h(9);
+        w.write_c(0);
+        w.write_c(0);
+        w.write_h(3);
+        w.write_d(0);
+        w.write_d(57);
+        w.write_d(0);
+        w.write_c(16);
+        w.write_c(0);
+        w.write_d(0);
+        w.write_c(1);
+        w.write_c(0);
+        w.write_c(0);
+        for v in [0, 0, 0, 0xffffff, 32768] {
+            w.write_d(v);
+        }
+        w.write_b(&[0; 40]); // the rest, not read
+        let info = read_char_info(&w.into_bytes()).unwrap();
+        assert_eq!((info.object_id, info.name.as_str(), info.race, info.sex, info.class_id), (77, "Gait", 4, 1, 53));
+        assert_eq!((info.x, info.y, info.z, info.heading), (1, 2, 3, 32768));
+        assert_eq!(info.equipped[2], 102);
+        assert_eq!(info.equipped[super::super::packets::EQUIP_LRHAND], 0);
+        assert_eq!(info.equipped[super::super::packets::EQUIP_HAIR], 110);
+        assert_eq!((info.run_speed, info.speed_multiplier, info.collision_height), (140, 1.1, 18.0));
+        assert_eq!((info.title.as_str(), info.clan_id), ("titulo", 5));
+        assert!(!info.sitting && info.running);
+        assert_eq!(info.cubics, [9]);
+        assert_eq!((info.active_class_id, info.enchant_effect, info.noble), (57, 16, 1));
+        assert_eq!(info.name_color, 0xffffff);
     }
 
     #[test]
