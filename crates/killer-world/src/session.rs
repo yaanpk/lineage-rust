@@ -413,6 +413,7 @@ impl Session {
                 }
             },
             hw::OP_STATUS_UPDATE => world(cw::read_status_update(body).map(WorldEvent::StatusUpdate)),
+            cw::OP_CREATURE_SAY => world(cw::read_creature_say(body).map(WorldEvent::Say2)),
             cw::OP_CHAR_INFO => world(cw::read_char_info(body).map(|info| WorldEvent::CharInfo(Box::new(info)))),
             cw::OP_ITEM_LIST => match cw::read_item_list(body) {
                 Ok(Some(list)) => {

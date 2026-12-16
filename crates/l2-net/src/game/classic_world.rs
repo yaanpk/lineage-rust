@@ -789,6 +789,25 @@ pub fn read_char_info(body: &[u8]) -> Result<super::packets::CharInfo> {
     })
 }
 
+pub const OP_CREATURE_SAY: u8 = 0x4a;
+
+/// `CreatureSay` (0x4a): object, chat type, sender name, message id (-1 for free text),
+/// the text, then Classic-only trailing bytes (sender level, castle, share id) left unread.
+pub fn read_creature_say(body: &[u8]) -> Result<super::packets::Say2> {
+    use super::packets::{SAY2_NAME_MAX_CHARS, SAY2_TEXT_MAX_CHARS, Say2, Say2Body};
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    let kind = r.read_d()?;
+    let name = r.read_s()?;
+    r.read_d()?; // message id
+    let text = if r.remaining() >= 2 { r.read_s()? } else { String::new() };
+    if name.encode_utf16().count() > SAY2_NAME_MAX_CHARS || text.encode_utf16().count() > SAY2_TEXT_MAX_CHARS {
+        return Err(WireError::TooLong);
+    }
+    Ok(Say2 { object_id, kind, body: Say2Body::Text { name, text } })
+}
+
 /// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
 pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     let mut r = Reader::new(body);
@@ -1266,6 +1285,20 @@ mod tests {
         assert_eq!(info.cubics, [9]);
         assert_eq!((info.active_class_id, info.enchant_effect, info.noble), (57, 16, 1));
         assert_eq!(info.name_color, 0xffffff);
+    }
+
+    #[test]
+    fn chat_line_ignores_the_classic_tail() {
+        let mut w = Writer::new();
+        w.write_c(OP_CREATURE_SAY);
+        w.write_d(5);
+        w.write_d(1);
+        w.write_s("VAGABUNDO");
+        w.write_d(-1);
+        w.write_s("tão on ??");
+        w.write_b(&[0x10, 80, 0, 0, 0]);
+        let say = read_creature_say(&w.into_bytes()).unwrap();
+        assert_eq!(say, super::super::packets::Say2::text(5, 1, "VAGABUNDO", "tão on ??"));
     }
 
     #[test]
