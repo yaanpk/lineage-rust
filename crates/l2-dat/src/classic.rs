@@ -145,6 +145,78 @@ fn char_row(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<CharRowHighFive,
     })
 }
 
+/// `Npcgrp_Classic.dat` (Grand Crusade layout): a count, then one record per NPC.
+pub fn read_npcgrp(body: &[u8], names: &[String]) -> Result<Vec<crate::npcgrp::Npc>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let mut npcs = Vec::with_capacity((count as usize).min(1 << 16));
+    for _ in 0..count {
+        npcs.push(npc(&mut r, &names)?);
+    }
+    if r.remaining() > FOOTER_LEN {
+        return Err(Error::Truncated(body.len() - r.remaining()));
+    }
+    Ok(npcs)
+}
+
+fn npc(r: &mut DatReader<'_>, names: &Names<'_>) -> Result<crate::npcgrp::Npc, Error> {
+    let id = u32::from(r.u16()?);
+    let class = names.read(r)?;
+    let mesh = names.read(r)?;
+    let textures = names.compact_list(r)?;
+    let textures2 = names.list(r)?;
+    let skills = (0..r.count()?).map(|_| r.u16().map(u32::from)).collect::<Result<Vec<_>, _>>()?;
+    let speed = r.f32()?;
+    let attack_sounds = names.compact_list(r)?;
+    let defense_sounds = names.compact_list(r)?;
+    let damage_sounds = names.compact_list(r)?;
+    for _ in 0..r.count()? {
+        names.read(r)?; // decoration effect
+        r.f32()?; // and its scale
+    }
+    for _ in 0..r.count()? {
+        r.u16()?; // quest
+        r.u8()?; // quest step
+    }
+    let effect = names.read(r)?;
+    let sound_volume = f32::from(r.u8()?);
+    let sound_radius = f32::from(r.u8()?);
+    let sound_random = f32::from(r.u8()?);
+    r.u8()?; // social
+    let shows_bars = u32::from(r.u8()?);
+    names.list(r)?; // dialog sounds
+    r.skip(4)?; // silhouette, summon sort / max count / grade
+    r.f32()?; // draw scale
+    r.f32()?; // zoom-in camera
+    names.read(r)?; // icon
+    r.u8()?; // sound priority
+    r.skip(4)?; // ground high / low
+    r.skip(4 * 4)?; // collision radius ×2, height ×2
+    r.skip(4 * 3)?; // right hand, left hand, chest items
+    r.skip(8 * 2)?; // original HP, MP
+    r.u16()?; // npc type
+    Ok(crate::npcgrp::Npc {
+        id,
+        class,
+        mesh,
+        textures,
+        textures2,
+        speed,
+        effect,
+        level_min: 0,
+        level_max: 0,
+        attack_sounds,
+        defense_sounds,
+        damage_sounds,
+        sound_radius,
+        sound_volume,
+        sound_random,
+        skills,
+        shows_bars,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

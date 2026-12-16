@@ -643,6 +643,7 @@ impl Client {
     }
 
     pub fn tables_for_language(&mut self, language: &crate::language::ClientLanguage) -> Result<DatTables, AssetError> {
+        let classic_names = self.classic_names();
         let recipes = self.table_as("Recipe-c.dat", l2_dat::recipe::read_as)?;
         let (weapons, weapon_icons) = self.table_with_icons_as("weapongrp.dat", weapongrp::read_as, ItemKind::Weapon)?;
         let (armors, armor_icons) = self.table_with_icons_as("armorgrp.dat", armorgrp::read_as, ItemKind::Armor)?;
@@ -655,7 +656,13 @@ impl Client {
         armorgrp.retain(|id, _| !weapongrp.contains_key(id));
         let mut etcitemgrp = by_id(etc_items, |e| e.id);
         etcitemgrp.retain(|id, _| !weapongrp.contains_key(id) && !armorgrp.contains_key(id));
-        let npc_rows = self.table_as("npcgrp.dat", npcgrp::read_as)?;
+        let npc_rows = if classic_names.is_empty() {
+            self.table_as("npcgrp.dat", npcgrp::read_as)?
+        } else {
+            self.read_system_file("npcgrp.dat")
+                .and_then(|body| l2_dat::classic::read_npcgrp(&body, &classic_names).map_err(|e| AssetError::Table("npcgrp.dat".into(), e)))
+                .or_else(|error| classic_fallback("npcgrp.dat", error))?
+        };
         let mut search_order = SearchOrder::default();
         for (index, npc) in npc_rows.iter().enumerate() {
             search_order.npc.entry(npc.id).or_insert(index as u32);
@@ -671,7 +678,6 @@ impl Client {
         }
         let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read)?);
         let rotation_rates = self.rotation_rates(&npcs);
-        let classic_names = self.classic_names();
         let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if !classic_names.is_empty() {
             let rows = self
                 .read_system_file("chargrp.dat")

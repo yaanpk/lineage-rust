@@ -6,7 +6,7 @@
 //! that changed, so the reader folds each packet into the state it already has.
 //! Block order and contents come from `UserInfo.writeImpl` and the `UserInfoType` enum.
 
-use super::packets::{DeleteObject, PAPERDOLL_SLOTS, PaperdollSlot, UserInfoHead, UserSocial, UserStats};
+use super::packets::{DeleteObject, NpcInfo, PAPERDOLL_SLOTS, PaperdollSlot, UserInfoHead, UserSocial, UserStats};
 use crate::wire::{Reader, Result, WireError};
 
 pub const OP_USER_INFO: u8 = 0x32;
@@ -242,6 +242,264 @@ fn apply_block(user: &mut ClassicUser, index: usize, content: &[u8]) -> Result<(
         _ => {}
     }
     Ok(())
+}
+
+pub const OP_NPC_INFO: u8 = 0x0c;
+
+/// `NpcInfoType` mask indices (the enum's own mask values, with gaps).
+pub mod npc_block {
+    pub const ID: usize = 0x00;
+    pub const ATTACKABLE: usize = 0x01;
+    pub const RELATIONS: usize = 0x02;
+    pub const NAME: usize = 0x03;
+    pub const POSITION: usize = 0x04;
+    pub const HEADING: usize = 0x05;
+    pub const VEHICLE_ID: usize = 0x06;
+    pub const ATK_CAST_SPEED: usize = 0x07;
+    pub const SPEED_MULTIPLIER: usize = 0x08;
+    pub const EQUIPPED: usize = 0x09;
+    pub const STOP_MODE: usize = 0x0a;
+    pub const MOVE_MODE: usize = 0x0b;
+    pub const SWIM_OR_FLY: usize = 0x0e;
+    pub const TEAM: usize = 0x0f;
+    pub const ENCHANT: usize = 0x10;
+    pub const FLYING: usize = 0x11;
+    pub const CLONE: usize = 0x12;
+    pub const PET_EVOLUTION_ID: usize = 0x13;
+    pub const DISPLAY_EFFECT: usize = 0x16;
+    pub const TRANSFORMATION: usize = 0x17;
+    pub const CURRENT_HP: usize = 0x18;
+    pub const CURRENT_MP: usize = 0x19;
+    pub const MAX_HP: usize = 0x1a;
+    pub const MAX_MP: usize = 0x1b;
+    pub const SUMMONED: usize = 0x1c;
+    pub const FOLLOW_INFO: usize = 0x1d;
+    pub const TITLE: usize = 0x1e;
+    pub const NAME_NPCSTRINGID: usize = 0x1f;
+    pub const TITLE_NPCSTRINGID: usize = 0x20;
+    pub const PVP_FLAG: usize = 0x21;
+    pub const REPUTATION: usize = 0x22;
+    pub const CLAN: usize = 0x23;
+    pub const ABNORMALS: usize = 0x24;
+    pub const VISUAL_STATE: usize = 0x25;
+}
+
+/// HP/MP an NPC packet carried, for the bars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NpcVitals {
+    pub hp: Option<i32>,
+    pub max_hp: Option<i32>,
+    pub mp: Option<i32>,
+    pub max_mp: Option<i32>,
+}
+
+/// Reads an L2JMobius Classic `NpcInfo` (0x0c) and folds it into what is known of the NPC.
+///
+/// Layout: object id, summon-animation byte, mask bit count (37), 5 mask bytes, then the
+/// "init" block (its byte size first: attackable, relations, title) and the main block
+/// (its u16 size first: everything else, in `NpcInfoType` order). The server sends it
+/// whole on spawn and partially later (HP changes, title, abnormals...), so an update for
+/// an NPC never seen whole returns `None`: nothing to place it with.
+pub fn read_npc_info(body: &[u8], previous: Option<&NpcInfo>) -> Result<Option<(NpcInfo, NpcVitals)>> {
+    use npc_block as b;
+    let mut r = Reader::new(body);
+    if r.read_c()? != OP_NPC_INFO {
+        return Err(WireError::Short);
+    }
+    let object_id = r.read_d()?;
+    let spawn_animation = r.read_c()?;
+    let bit_count = usize::from(r.read_h()?);
+    let mask = r.read_b(bit_count.div_ceil(8))?.to_vec();
+    let has = |index: usize| mask_has(&mask, index);
+    let mut npc = match previous {
+        Some(npc) if npc.object_id == object_id => npc.clone(),
+        _ if !has(b::ID) || !has(b::POSITION) => return Ok(None),
+        _ => blank_npc(object_id),
+    };
+    npc.spawn_animation = spawn_animation;
+    let init_size = usize::from(r.read_c()?);
+    let mut init = Reader::new(r.read_b(init_size)?);
+    if has(b::ATTACKABLE) {
+        npc.attackable = init.read_c()? != 0;
+    }
+    if has(b::RELATIONS) {
+        init.read_q()?;
+    }
+    if has(b::TITLE) {
+        npc.title = init.read_s()?;
+    }
+    let block_size = usize::from(r.read_h()?);
+    let mut m = Reader::new(r.read_b(block_size.saturating_sub(2))?);
+    let mut vitals = NpcVitals::default();
+    if has(b::ID) {
+        npc.npc_id = m.read_d()?.wrapping_sub(super::packets::NPC_TYPE_OFFSET);
+    }
+    if has(b::POSITION) {
+        npc.x = m.read_d()?;
+        npc.y = m.read_d()?;
+        npc.z = m.read_d()?;
+    }
+    if has(b::HEADING) {
+        npc.heading = m.read_d()?;
+    }
+    if has(b::VEHICLE_ID) {
+        m.read_d()?;
+    }
+    if has(b::ATK_CAST_SPEED) {
+        npc.p_atk_speed = m.read_d()?;
+        npc.m_atk_speed = m.read_d()?;
+    }
+    if has(b::SPEED_MULTIPLIER) {
+        npc.speed_multiplier = f64::from(read_float(&mut m)?);
+        npc.attack_speed_multiplier = f64::from(read_float(&mut m)?);
+    }
+    if has(b::EQUIPPED) {
+        npc.rhand = m.read_d()?;
+        npc.chest = m.read_d()?;
+        npc.lhand = m.read_d()?;
+    }
+    if has(b::STOP_MODE) {
+        npc.alike_dead = m.read_c()? != 0;
+    }
+    if has(b::MOVE_MODE) {
+        npc.running = m.read_c()? != 0;
+    }
+    if has(b::SWIM_OR_FLY) {
+        m.read_c()?;
+    }
+    if has(b::TEAM) {
+        npc.team = m.read_c()?;
+    }
+    for index in [b::ENCHANT, b::FLYING, b::CLONE, b::PET_EVOLUTION_ID, b::DISPLAY_EFFECT, b::TRANSFORMATION] {
+        if has(index) {
+            m.read_d()?;
+        }
+    }
+    if has(b::CURRENT_HP) {
+        vitals.hp = Some(m.read_d()?);
+    }
+    if has(b::CURRENT_MP) {
+        vitals.mp = Some(m.read_d()?);
+    }
+    if has(b::MAX_HP) {
+        vitals.max_hp = Some(m.read_d()?);
+    }
+    if has(b::MAX_MP) {
+        vitals.max_mp = Some(m.read_d()?);
+    }
+    if has(b::SUMMONED) {
+        m.read_c()?;
+    }
+    if has(b::FOLLOW_INFO) {
+        m.read_d()?;
+        m.read_d()?;
+    }
+    if has(b::NAME) {
+        npc.name = m.read_s()?;
+        npc.name_above = !npc.name.is_empty();
+    }
+    if has(b::NAME_NPCSTRINGID) {
+        m.read_d()?;
+    }
+    if has(b::TITLE_NPCSTRINGID) {
+        m.read_d()?;
+    }
+    if has(b::PVP_FLAG) {
+        npc.pvp_flag = i32::from(m.read_c()?);
+    }
+    if has(b::REPUTATION) {
+        npc.karma = m.read_d()?;
+    }
+    if has(b::CLAN) {
+        npc.clan_id = m.read_d()?;
+        npc.clan_crest_id = m.read_d()?;
+        m.read_d()?;
+        npc.ally_id = m.read_d()?;
+        npc.ally_crest_id = m.read_d()?;
+    }
+    Ok(Some((npc, vitals)))
+}
+
+fn read_float(r: &mut Reader) -> Result<f32> {
+    let bytes = r.read_b(4)?;
+    Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Defaults for what the Classic `NpcInfo` no longer carries: speeds and collision come
+/// from the client's own npcgrp there. These keep movement and picking sensible.
+fn blank_npc(object_id: i32) -> NpcInfo {
+    NpcInfo {
+        object_id,
+        npc_id: 0,
+        attackable: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        heading: 0,
+        m_atk_speed: 333,
+        p_atk_speed: 300,
+        run_speed: 120,
+        walk_speed: 60,
+        swim_run_speed: 60,
+        swim_walk_speed: 40,
+        speed_multiplier: 1.0,
+        attack_speed_multiplier: 1.0,
+        collision_radius: 10.0,
+        collision_height: 22.0,
+        rhand: 0,
+        chest: 0,
+        lhand: 0,
+        name_above: false,
+        running: true,
+        in_combat: false,
+        alike_dead: false,
+        spawn_animation: 0,
+        name: String::new(),
+        title: String::new(),
+        playable_flag: 0,
+        pvp_flag: 0,
+        karma: 0,
+        abnormal_effect: 0,
+        clan_id: 0,
+        clan_crest_id: 0,
+        ally_id: 0,
+        ally_crest_id: 0,
+        team: 0,
+        base_collision_radius: 10.0,
+        base_collision_height: 22.0,
+    }
+}
+
+/// `StatusUpdate` (0x18): object id, caster id, visible flag, a byte count, then
+/// (byte attribute, int value) pairs. High Five had int ids and no caster.
+pub fn read_status_update(body: &[u8]) -> Result<super::packets::StatusUpdate> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    r.read_d()?; // caster
+    r.read_c()?; // visible
+    let count = r.read_c()?;
+    let mut attributes = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let id = i32::from(r.read_c()?);
+        attributes.push((id, r.read_d()?));
+    }
+    Ok(super::packets::StatusUpdate { object_id, attributes })
+}
+
+/// HP/MP carried by an `NpcInfo` as a `StatusUpdate`, for the bars.
+pub fn vitals_update(object_id: i32, vitals: NpcVitals) -> Option<super::packets::StatusUpdate> {
+    use super::packets::{ATTRIBUTE_CURRENT_HP, ATTRIBUTE_CURRENT_MP, ATTRIBUTE_MAX_HP, ATTRIBUTE_MAX_MP};
+    let attributes: Vec<(i32, i32)> = [
+        (ATTRIBUTE_MAX_HP, vitals.max_hp),
+        (ATTRIBUTE_CURRENT_HP, vitals.hp),
+        (ATTRIBUTE_MAX_MP, vitals.max_mp),
+        (ATTRIBUTE_CURRENT_MP, vitals.mp),
+    ]
+    .into_iter()
+    .filter_map(|(id, value)| value.map(|v| (id, v)))
+    .collect();
+    (!attributes.is_empty()).then_some(super::packets::StatusUpdate { object_id, attributes })
 }
 
 /// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
@@ -482,6 +740,94 @@ mod tests {
             }
         }
         w.into_bytes()
+    }
+
+    fn npc_info(object_id: i32, blocks: &[usize], title: &str, name: &str) -> Vec<u8> {
+        use npc_block as b;
+        let mut mask = [0u8; 5];
+        for &i in blocks {
+            mask[i >> 3] |= 0x80 >> (i & 7);
+        }
+        let mut init = Writer::new();
+        if blocks.contains(&b::ATTACKABLE) {
+            init.write_c(1);
+        }
+        if blocks.contains(&b::RELATIONS) {
+            init.write_q(0);
+        }
+        if blocks.contains(&b::TITLE) {
+            init.write_s(title);
+        }
+        let init = init.into_bytes();
+        let mut main = Writer::new();
+        if blocks.contains(&b::ID) {
+            main.write_d(1_020_001);
+        }
+        if blocks.contains(&b::POSITION) {
+            main.write_d(100);
+            main.write_d(200);
+            main.write_d(-300);
+        }
+        if blocks.contains(&b::HEADING) {
+            main.write_d(9000);
+        }
+        if blocks.contains(&b::ATK_CAST_SPEED) {
+            main.write_d(253);
+            main.write_d(333);
+        }
+        if blocks.contains(&b::SPEED_MULTIPLIER) {
+            main.write_b(&1.5f32.to_le_bytes());
+            main.write_b(&1.0f32.to_le_bytes());
+        }
+        if blocks.contains(&b::MOVE_MODE) {
+            main.write_c(0);
+        }
+        if blocks.contains(&b::CURRENT_HP) {
+            main.write_d(40);
+        }
+        if blocks.contains(&b::MAX_HP) {
+            main.write_d(80);
+        }
+        if blocks.contains(&b::NAME) {
+            main.write_s(name);
+        }
+        if blocks.contains(&b::NAME_NPCSTRINGID) {
+            main.write_d(-1);
+        }
+        if blocks.contains(&b::VISUAL_STATE) {
+            main.write_c(0);
+        }
+        let main = main.into_bytes();
+        let mut w = Writer::new();
+        w.write_c(OP_NPC_INFO);
+        w.write_d(object_id);
+        w.write_c(0);
+        w.write_h(37);
+        w.write_b(&mask);
+        w.write_c(init.len() as u8);
+        w.write_b(&init);
+        w.write_h(main.len() as u16 + 2);
+        w.write_b(&main);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn npc_spawn_then_hp_update() {
+        use npc_block as b;
+        let spawn = [b::ID, b::ATTACKABLE, b::TITLE, b::POSITION, b::HEADING, b::ATK_CAST_SPEED, b::SPEED_MULTIPLIER, b::MOVE_MODE, b::CURRENT_HP, b::MAX_HP, b::NAME, b::NAME_NPCSTRINGID, b::VISUAL_STATE];
+        let (npc, vitals) = read_npc_info(&npc_info(7, &spawn, "Mestre", "Gremlin"), None).unwrap().unwrap();
+        assert_eq!((npc.object_id, npc.npc_id), (7, 20001));
+        assert!(npc.attackable);
+        assert_eq!(npc.title, "Mestre");
+        assert_eq!(npc.name, "Gremlin");
+        assert_eq!((npc.x, npc.y, npc.z, npc.heading), (100, 200, -300, 9000));
+        assert_eq!(npc.speed_multiplier, 1.5);
+        assert!(!npc.running);
+        assert_eq!((vitals.hp, vitals.max_hp), (Some(40), Some(80)));
+        let (again, vitals) = read_npc_info(&npc_info(7, &[b::CURRENT_HP], "", ""), Some(&npc)).unwrap().unwrap();
+        assert_eq!(vitals.hp, Some(40));
+        assert_eq!((again.x, again.name.as_str()), (100, "Gremlin"));
+        assert!(read_npc_info(&npc_info(8, &[b::CURRENT_HP], "", ""), None).unwrap().is_none());
     }
 
     #[test]

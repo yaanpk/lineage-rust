@@ -147,6 +147,8 @@ pub struct Session {
     classic: Option<i32>,
     /// The player as Classic `UserInfo` blocks have built it so far (they arrive partially).
     classic_user: Option<l2_net::game::classic_world::ClassicUser>,
+    /// NPCs as Classic `NpcInfo` packets built them (later ones are partial).
+    classic_npcs: std::collections::HashMap<i32, l2_net::game::packets::NpcInfo>,
 }
 
 impl Session {
@@ -162,11 +164,12 @@ impl Session {
             high_five: chronicle == l2_dat::Chronicle::HighFive,
             classic: if chronicle == l2_dat::Chronicle::HighFive { l2_dat::classic_protocol() } else { None },
             classic_user: None,
+            classic_npcs: std::collections::HashMap::new(),
         }
     }
 
     pub fn replaying() -> Session {
-        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None, classic_user: None }
+        Session { account: String::new(), auth: None, state: SessionState::InWorld, high_five: false, classic: None, classic_user: None, classic_npcs: std::collections::HashMap::new() }
     }
 
     pub fn is_high_five(&self) -> bool {
@@ -370,7 +373,32 @@ impl Session {
             hw::OP_SOCIAL_ACTION => world(c4::read_social_action(body).map(WorldEvent::SocialAction)),
             hw::OP_REVIVE => world(c4::read_revive(body).map(WorldEvent::Revive)),
             hw::OP_ACTION_FAILED => world(c4::read_action_failed(body).map(WorldEvent::ActionFailed)),
-            hw::OP_DELETE_OBJECT => world(cw::read_delete_object(body).map(WorldEvent::DeleteObject)),
+            hw::OP_DELETE_OBJECT => {
+                let deleted = cw::read_delete_object(body);
+                if let Ok(d) = &deleted {
+                    self.classic_npcs.remove(&d.object_id);
+                }
+                world(deleted.map(WorldEvent::DeleteObject))
+            }
+            cw::OP_NPC_INFO => match cw::read_npc_info(body, self.classic_npcs.get(&l2_net::wire::Reader::new(&body[1..]).read_d().unwrap_or(0))) {
+                Ok(Some((npc, vitals))) => {
+                    // A known NPC whose update only moved its bars becomes a StatusUpdate;
+                    // anything that changes where or what it is re-sends the NpcInfo.
+                    let previous = self.classic_npcs.insert(npc.object_id, npc.clone());
+                    let same_look = previous.as_ref().is_some_and(|p| (p.x, p.y, p.z, p.npc_id, &p.name, &p.title) == (npc.x, npc.y, npc.z, npc.npc_id, &npc.name, &npc.title));
+                    match (same_look, cw::vitals_update(npc.object_id, vitals)) {
+                        (true, Some(update)) => (Some(SessionEvent::World(WorldEvent::StatusUpdate(update))), Vec::new(), None),
+                        (true, None) => (None, Vec::new(), None),
+                        (false, _) => (Some(SessionEvent::World(WorldEvent::NpcInfo(npc))), Vec::new(), None),
+                    }
+                }
+                Ok(None) => (None, Vec::new(), None),
+                Err(why) => {
+                    log::warn!("NpcInfo Classic ({} bytes) malformado: {why}; início {:02x?}", body.len(), &body[..body.len().min(48)]);
+                    (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
+                }
+            },
+            hw::OP_STATUS_UPDATE => world(cw::read_status_update(body).map(WorldEvent::StatusUpdate)),
             _ => {
                 log::debug!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
                 (None, Vec::new(), None)
