@@ -31,3 +31,18 @@ jobs:
         with:
           name: Killer-apk
           path: target/release/apk/Killer.apk
+      - name: Diagnóstico do APK
+        if: always()
+        run: |
+          set +e
+          APK=target/release/apk/Killer.apk
+          NDK="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir -p /tmp/apk && cd /tmp/apk && unzip -q -o "$GITHUB_WORKSPACE/$APK"
+          echo "::warning title=conteudo::$(find . -type f -printf '%p(%s) ' | head -c 900)"
+          for so in lib/*/*.so; do
+            echo "::warning title=needed $so::$("$NDK/llvm-readelf" -d "$so" | grep NEEDED | sed 's/.*\[//;s/\]//' | tr '\n' ' ')"
+            echo "::warning title=simbolos $so::$("$NDK/llvm-nm" -D --defined-only "$so" | grep -E 'ANativeActivity_onCreate|android_main|GameActivity' | tr '\n' ' ')"
+          done
+          echo "::warning title=manifest::$("$BT/aapt" dump xmltree "$GITHUB_WORKSPACE/$APK" AndroidManifest.xml | grep -E 'package|minSdk|targetSdk|activity|meta-data|android:name|android:value|permission' | tr -s ' ' | tr '\n' ' ' | head -c 1500)"
+          "$BT/apksigner" verify --print-certs "$GITHUB_WORKSPACE/$APK" > /tmp/sig.txt 2>&1; echo "::warning title=assinatura::$(head -c 600 /tmp/sig.txt | tr '\n' ' ')"
