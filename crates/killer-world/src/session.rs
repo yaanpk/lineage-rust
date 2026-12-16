@@ -399,6 +399,15 @@ impl Session {
                 }
             },
             hw::OP_STATUS_UPDATE => world(cw::read_status_update(body).map(WorldEvent::StatusUpdate)),
+            cw::OP_ITEM_LIST => match cw::read_item_list(body) {
+                Ok(Some(list)) => (Some(SessionEvent::World(WorldEvent::ItemList(list))), Vec::new(), None),
+                Ok(None) => (None, Vec::new(), None),
+                Err(why) => {
+                    log::warn!("ItemList Classic ({} bytes) malformado: {why}", body.len());
+                    (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
+                }
+            },
+            cw::OP_INVENTORY_UPDATE => world(cw::read_inventory_update(body).map(WorldEvent::InventoryUpdate)),
             _ => {
                 log::debug!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
                 (None, Vec::new(), None)

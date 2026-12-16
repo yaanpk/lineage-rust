@@ -502,6 +502,112 @@ pub fn vitals_update(object_id: i32, vitals: NpcVitals) -> Option<super::packets
     (!attributes.is_empty()).then_some(super::packets::StatusUpdate { object_id, attributes })
 }
 
+pub const OP_ITEM_LIST: u8 = 0x11;
+pub const OP_INVENTORY_UPDATE: u8 = 0x21;
+
+/// `ItemListType` bits of an item record.
+const ITEM_AUGMENT: u16 = 0x01;
+const ITEM_ELEMENTAL: u16 = 0x02;
+const ITEM_ENCHANT_EFFECT: u16 = 0x04;
+const ITEM_VISUAL_ID: u16 = 0x08;
+const ITEM_SOUL_CRYSTAL: u16 = 0x10;
+const ITEM_PET_EVOLVE: u16 = 0x80;
+const ITEM_BLESSED: u16 = 0x100;
+const ENCHANT_OPTIONS: usize = 3;
+
+/// One item as `AbstractItemPacket.writeItem` writes it.
+fn read_item(r: &mut Reader) -> Result<super::packets::InventoryItem> {
+    let mask = r.read_h()?;
+    let object_id = r.read_d()?;
+    let item_id = r.read_d()?;
+    let _location = r.read_c()?;
+    let count = r.read_q()?;
+    let type2 = i16::from(r.read_c()?);
+    let custom_type1 = i16::from(r.read_c()?);
+    let equipped = r.read_h()? != 0;
+    let body_part = r.read_q()?;
+    let enchant = r.read_h()? as i16;
+    r.read_d()?; // mana
+    r.read_c()?;
+    r.read_d()?; // time
+    r.read_c()?; // available
+    r.read_c()?;
+    r.read_c()?;
+    if mask & ITEM_AUGMENT != 0 {
+        r.read_b(8)?;
+    }
+    if mask & ITEM_ELEMENTAL != 0 {
+        r.read_b(16)?;
+    }
+    if mask & ITEM_ENCHANT_EFFECT != 0 {
+        r.read_b(4 * ENCHANT_OPTIONS)?;
+    }
+    if mask & ITEM_VISUAL_ID != 0 {
+        r.read_d()?;
+    }
+    if mask & ITEM_SOUL_CRYSTAL != 0 {
+        for _ in 0..2 {
+            let options = usize::from(r.read_c()?);
+            r.read_b(4 * options)?;
+        }
+    }
+    if mask & ITEM_PET_EVOLVE != 0 {
+        r.read_b(12)?;
+    }
+    if mask & ITEM_BLESSED != 0 {
+        r.read_c()?;
+    }
+    Ok(super::packets::InventoryItem {
+        type1: 0,
+        object_id,
+        item_id,
+        count: i32::try_from(count).unwrap_or(i32::MAX),
+        type2,
+        custom_type1,
+        equipped,
+        body_part: body_part as i32,
+        enchant,
+        custom_type2: 0,
+    })
+}
+
+/// `ItemList` (0x11). L2JMobius Classic sends it twice: send type 1 announces the count
+/// (no items), send type 2 carries the items. Only the second is a list.
+pub fn read_item_list(body: &[u8]) -> Result<Option<super::packets::ItemList>> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    if r.read_c()? != 2 {
+        return Ok(None);
+    }
+    let count = r.read_d()?;
+    r.read_d()?;
+    let count = usize::try_from(count).map_err(|_| WireError::Short)?;
+    if count > r.remaining() / 40 + 1 {
+        return Err(WireError::Short);
+    }
+    let items = (0..count).map(|_| read_item(&mut r)).collect::<Result<Vec<_>>>()?;
+    Ok(Some(super::packets::ItemList { show_window: false, items }))
+}
+
+/// `InventoryUpdate` (0x21): a 0 byte, a 0 int, the count, then (u16 change, item) pairs.
+pub fn read_inventory_update(body: &[u8]) -> Result<super::packets::InventoryUpdate> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_c()?;
+    r.read_d()?;
+    let count = usize::try_from(r.read_d()?).map_err(|_| WireError::Short)?;
+    if count > r.remaining() / 40 + 1 {
+        return Err(WireError::Short);
+    }
+    let changes = (0..count)
+        .map(|_| {
+            let change = r.read_h()?;
+            Ok(super::packets::ItemChange { change, item: read_item(&mut r)? })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(super::packets::InventoryUpdate { changes })
+}
+
 /// `DeleteObject` (0x08): object id, then a 1 byte "disappear" flag (High Five sends an int).
 pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     let mut r = Reader::new(body);
@@ -828,6 +934,76 @@ mod tests {
         assert_eq!(vitals.hp, Some(40));
         assert_eq!((again.x, again.name.as_str()), (100, "Gremlin"));
         assert!(read_npc_info(&npc_info(8, &[b::CURRENT_HP], "", ""), None).unwrap().is_none());
+    }
+
+    fn item(w: &mut Writer, mask: u16, object_id: i32, item_id: i32, count: i64, equipped: bool) {
+        w.write_h(mask);
+        w.write_d(object_id);
+        w.write_d(item_id);
+        w.write_c(if equipped { 255 } else { 0 });
+        w.write_q(count);
+        w.write_c(0);
+        w.write_c(0);
+        w.write_h(u16::from(equipped));
+        w.write_q(0x0400);
+        w.write_h(7);
+        w.write_d(-1);
+        w.write_c(0);
+        w.write_d(-9999);
+        w.write_c(1);
+        w.write_c(0);
+        w.write_c(0);
+        if mask & ITEM_AUGMENT != 0 {
+            w.write_d(1);
+            w.write_d(2);
+        }
+        if mask & ITEM_ELEMENTAL != 0 {
+            w.write_b(&[0; 16]);
+        }
+        if mask & ITEM_VISUAL_ID != 0 {
+            w.write_d(5);
+        }
+        if mask & ITEM_SOUL_CRYSTAL != 0 {
+            w.write_c(1);
+            w.write_d(3);
+            w.write_c(0);
+        }
+        if mask & ITEM_BLESSED != 0 {
+            w.write_c(1);
+        }
+    }
+
+    #[test]
+    fn item_list_and_inventory_update() {
+        let mut w = Writer::new();
+        w.write_c(OP_ITEM_LIST);
+        w.write_c(1);
+        w.write_d(0);
+        w.write_d(2);
+        w.write_b(&[0, 0]);
+        assert_eq!(read_item_list(&w.into_bytes()).unwrap(), None);
+        let mut w = Writer::new();
+        w.write_c(OP_ITEM_LIST);
+        w.write_c(2);
+        w.write_d(2);
+        w.write_d(2);
+        item(&mut w, 0, 10, 57, 5_000_000_000, false);
+        item(&mut w, ITEM_AUGMENT | ITEM_ELEMENTAL | ITEM_VISUAL_ID | ITEM_SOUL_CRYSTAL | ITEM_BLESSED, 11, 2497, 1, true);
+        let list = read_item_list(&w.into_bytes()).unwrap().unwrap();
+        assert_eq!(list.items.len(), 2);
+        assert_eq!((list.items[0].item_id, list.items[0].count), (57, i32::MAX));
+        assert!(list.items[1].equipped);
+        assert_eq!((list.items[1].object_id, list.items[1].enchant, list.items[1].body_part), (11, 7, 0x0400));
+        let mut w = Writer::new();
+        w.write_c(OP_INVENTORY_UPDATE);
+        w.write_c(0);
+        w.write_d(0);
+        w.write_d(1);
+        w.write_h(2);
+        item(&mut w, 0, 10, 57, 100, false);
+        let update = read_inventory_update(&w.into_bytes()).unwrap();
+        assert_eq!(update.changes[0].change, 2);
+        assert_eq!(update.changes[0].item.count, 100);
     }
 
     #[test]
