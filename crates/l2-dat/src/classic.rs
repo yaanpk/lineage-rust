@@ -249,6 +249,37 @@ pub fn read_itemname(body: &[u8], names: &[String]) -> Result<Vec<crate::itemnam
 
 /// Classic body part codes (`bodypart_v2_type`: jewels, artifacts and agathions were
 /// inserted before the armor slots) mapped back to the High Five codes the renderer uses.
+/// `SkillName_Classic-<lang>.dat`: a text pool (compact count of ASCF text + u32 key),
+/// then rows of u32 id, u8 level, u16 sub level and seven u32 keys into that pool
+/// (name, description, its parameters, enchant name/description and parameters).
+pub fn read_skillname(body: &[u8]) -> Result<Vec<crate::skillname::SkillName>, Error> {
+    let mut r = DatReader::new(body);
+    let pool_len = r.count()?;
+    let mut pool = std::collections::HashMap::with_capacity(pool_len.min(1 << 20));
+    for _ in 0..pool_len {
+        let text = r.ascf()?;
+        let key = r.u32()?;
+        pool.insert(key, text);
+    }
+    let text = |key: u32| pool.get(&key).cloned().unwrap_or_default();
+    let rows = r.u32()? as usize;
+    let mut out = Vec::with_capacity(rows.min(1 << 20));
+    for _ in 0..rows {
+        let id = r.u32()?;
+        let level = u32::from(r.u8()?);
+        let _sub_level = r.u16()?;
+        let name = text(r.u32()?);
+        let description = text(r.u32()?);
+        let desc_add1 = text(r.u32()?);
+        let _enchant_name = r.u32()?;
+        let _enchant_name_param = r.u32()?;
+        let _enchant_desc = r.u32()?;
+        let _enchant_desc_param = r.u32()?;
+        out.push(crate::skillname::SkillName { id, level, name, description, desc_add1, desc_add2: String::new() });
+    }
+    Ok(out)
+}
+
 pub fn body_part(classic: u8) -> u32 {
     use crate::armorgrp::body_part as h5;
     match classic {

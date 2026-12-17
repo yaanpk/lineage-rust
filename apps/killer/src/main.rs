@@ -8,6 +8,7 @@ mod splash;
 mod ground;
 mod ignored;
 mod joystick;
+mod mobile_hud;
 mod interlude_script;
 mod touch_hud;
 mod ui_interlude;

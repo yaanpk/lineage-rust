@@ -816,6 +816,42 @@ pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     Ok(DeleteObject { object_id })
 }
 
+pub const OP_SKILL_LIST: u8 = 0x5f;
+pub const OP_MY_TARGET_SELECTED: u8 = 0xb9;
+
+/// `SkillList` of L2JMobius Classic: count, then per skill d(passive) h(level) h(sub level) d(id)
+/// d(reuse group) c(disabled) c(enchanted); a trailing d(last learned skill).
+pub fn read_skill_list(body: &[u8]) -> Result<super::packets::SkillList> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let declared = r.read_d()?;
+    if declared < 0 || declared as usize > r.remaining() / 18 {
+        return Err(WireError::TooLong);
+    }
+    let mut skills = Vec::with_capacity(declared as usize);
+    for _ in 0..declared {
+        let passive = r.read_d()? != 0;
+        let level = i32::from(r.read_h()?);
+        let _sub_level = r.read_h()?;
+        let id = r.read_d()?;
+        let _reuse_group = r.read_d()?;
+        let _disabled = r.read_c()?;
+        let _enchanted = r.read_c()?;
+        skills.push(super::packets::SkillEntry { passive, level, id });
+    }
+    Ok(super::packets::SkillList { skills })
+}
+
+/// `MyTargetSelected` of L2JMobius Classic: d(1) d(object) h(color) d(0).
+pub fn read_my_target_selected(body: &[u8]) -> Result<super::packets::MyTargetSelected> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let _one = r.read_d()?;
+    let object_id = r.read_d()?;
+    let color = r.read_h()? as i16;
+    Ok(super::packets::MyTargetSelected { object_id, color })
+}
+
 /// `WriteBuffer.writeSizedString`: a 16 bit character count, then UTF-16LE, no terminator.
 fn read_sized_string(r: &mut Reader) -> Result<String> {
     let chars = usize::from(r.read_h()?);
@@ -870,6 +906,32 @@ fn blank_head(object_id: i32) -> UserInfoHead {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn classic_skill_list_and_target() {
+        let mut b = vec![OP_SKILL_LIST];
+        b.extend(2i32.to_le_bytes());
+        for (passive, level, id) in [(0i32, 3u16, 1177i32), (1, 1, 141)] {
+            b.extend(passive.to_le_bytes());
+            b.extend(level.to_le_bytes());
+            b.extend(0u16.to_le_bytes());
+            b.extend(id.to_le_bytes());
+            b.extend(0i32.to_le_bytes());
+            b.extend([0u8, 0u8]);
+        }
+        b.extend(0i32.to_le_bytes());
+        let list = read_skill_list(&b).unwrap();
+        assert_eq!(list.skills.len(), 2);
+        assert_eq!((list.skills[0].id, list.skills[0].level, list.skills[0].passive), (1177, 3, false));
+        assert!(list.skills[1].passive);
+        let mut t = vec![OP_MY_TARGET_SELECTED];
+        t.extend(1i32.to_le_bytes());
+        t.extend(0x1000_0042i32.to_le_bytes());
+        t.extend(5u16.to_le_bytes());
+        t.extend(0i32.to_le_bytes());
+        let target = read_my_target_selected(&t).unwrap();
+        assert_eq!((target.object_id, target.color), (0x1000_0042, 5));
+    }
+
     use super::*;
     use crate::wire::Writer;
 

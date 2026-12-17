@@ -413,6 +413,9 @@ impl Session {
                 }
             },
             hw::OP_STATUS_UPDATE => world(cw::read_status_update(body).map(WorldEvent::StatusUpdate)),
+            cw::OP_SKILL_LIST => world(cw::read_skill_list(body).map(WorldEvent::SkillList)),
+            cw::OP_MY_TARGET_SELECTED => world(cw::read_my_target_selected(body).map(WorldEvent::MyTargetSelected)),
+            hw::OP_NPC_HTML_MESSAGE => world(c4::read_npc_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_CREATURE_SAY => world(cw::read_creature_say(body).map(WorldEvent::Say2)),
             cw::OP_CHAR_INFO => world(cw::read_char_info(body).map(|info| WorldEvent::CharInfo(Box::new(info)))),
             cw::OP_ITEM_LIST => match cw::read_item_list(body) {

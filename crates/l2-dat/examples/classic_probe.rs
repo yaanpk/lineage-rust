@@ -27,6 +27,10 @@ fn main() {
         let (etc, ei) = l2_dat::classic::read_etcitemgrp(&std::fs::read(dir.join("EtcItemgrp_Classic.bin")).unwrap(), &names).unwrap();
         println!("{} etc, {} ícones; adena {:?}", etc.len(), ei.len(), ei.iter().find(|i| i.id == 57).map(|i| &i.icons[0]));
     }
+    if let Some(skill_path) = a.get(6) {
+        let skills = l2_dat::classic::read_skillname(&std::fs::read(skill_path).unwrap()).unwrap();
+        println!("{} skills; {:?}", skills.len(), skills.iter().filter(|s| [3, 1177, 1011].contains(&s.id)).take(4).map(|s| (s.id, s.level, &s.name)).collect::<Vec<_>>());
+    }
     for row in &rows {
         println!("{} raça {} classe {} sexo {} corpo {:?} rosto {:?}", row.name, row.race, row.class_id, row.sex, row.body_parts[1].meshes, row.face_meshes.first());
     }

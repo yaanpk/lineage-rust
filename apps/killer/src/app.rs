@@ -354,6 +354,7 @@ pub struct App {
     keyboard_shown: bool,
     joystick: crate::joystick::Joystick,
     touch_hud: crate::touch_hud::TouchHud,
+    mobile_hud: crate::mobile_hud::MobileHud,
     joystick_sent: Option<(Instant, (f32, f32))>,
     /// Last press of the phone's Back button: a second press within 2 s closes the app.
     back_pressed_at: Option<Instant>,
@@ -527,6 +528,7 @@ impl App {
             keyboard_shown: false,
             joystick: Default::default(),
             touch_hud: Default::default(),
+            mobile_hud: Default::default(),
             joystick_sent: None,
             back_pressed_at: None,
             quit: false,
@@ -1052,7 +1054,11 @@ impl App {
                 NetEvent::Session(event @ (SessionEvent::UserInfo(_) | SessionEvent::UserInfoHighFive { .. })) => {
                     self.world.apply(&event);
                     if let Some(me) = &self.world.me {
+                        log::info!("UserInfo: {} em {:?} (servidor), colisão {}x{}", me.name, me.position, me.collision_radius, me.collision_height);
                         self.settle(me.object_id, None);
+                    }
+                    if let Some(me) = &self.world.me {
+                        log::info!("UserInfo: depois de assentar no chão {:?}", me.position);
                     }
                     self.follow_tile();
                     if let Some(ui) = self.game_ui.as_mut() {
@@ -1330,11 +1336,16 @@ impl App {
 
     fn place(&mut self, object_id: i32) {
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
+            let server_z = entity.position.z;
             view.ground_for(entity.position).place(entity);
+            if l2_dat::classic_protocol().is_some() && server_z - entity.position.z > 48.0 {
+                entity.position.z = server_z;
+            }
         }
     }
 
     fn settle(&mut self, object_id: i32, from: Option<Vec3>) {
+        const CLASSIC_FLOOR_DROP: f32 = 48.0;
         let swimming = self.walk.is_swimming(object_id);
         let Some(position) = self.world.entity(object_id).map(|entity| entity.position) else { return };
         let carried = from
@@ -1348,7 +1359,15 @@ impl App {
             .unwrap_or(0.0);
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
             let ground = view.ground_for(entity.position);
+            let server_z = entity.position.z;
             if swimming { ground.unbury(entity, carried) } else { ground.settle(entity, carried) };
+            // Classic maps: where the client finds no floor under the server's height (a building
+            // whose collision it doesn't read), it would drop the pawn to the terrain below the town.
+            // The server's height comes from its geodata, so a floor far below it is the wrong one.
+            if l2_dat::classic_protocol().is_some() && server_z - entity.position.z > CLASSIC_FLOOR_DROP {
+                log::info!("chão {:.0} muito abaixo da altura do servidor {server_z:.0} para {}; fica a do servidor", entity.position.z, entity.object_id);
+                entity.position.z = server_z;
+            }
         }
     }
 
@@ -1515,7 +1534,35 @@ impl App {
         }
     }
 
+    fn run_mobile_hud(&mut self) {
+        for out in std::mem::take(&mut self.mobile_hud.pending) {
+            match out {
+                crate::mobile_hud::HudOut::Net(command) => {
+                    log::info!("HUD mobile: {command:?}");
+                    self.send(command);
+                }
+                crate::mobile_hud::HudOut::Act(object_id) => self.select_target(object_id),
+                crate::mobile_hud::HudOut::CloseHtml => self.world.npc_html = None,
+            }
+        }
+    }
+
     fn press_touch_button(&mut self, button: crate::touch_hud::Button) {
+        if l2_dat::classic_protocol().is_some() || self.game_ui.is_none() {
+            use crate::touch_hud::Button;
+            use killer_world::world::EntityKind;
+            let wanted = match button {
+                Button::Attack => self.world.target.or_else(|| crate::mobile_hud::nearest(&self.world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead)),
+                Button::Target => crate::mobile_hud::next_target(&self.world),
+                Button::Pickup => crate::mobile_hud::nearest(&self.world, |e| matches!(e.kind, EntityKind::Item { .. })),
+            };
+            match (button, wanted) {
+                (Button::Target, Some(id)) => self.send(NetCommand::Action { object_id: id, origin: self.world.me.as_ref().map_or([0; 3], |me| coords(me.position)), shift: false }),
+                (_, Some(id)) => self.select_target(id),
+                (_, None) => log::info!("botão {button:?}: nada por perto"),
+            }
+            return;
+        }
         if let Some(ui) = self.game_ui.as_mut() {
             ui.keys.run_macro_text_command(&self.world, button.command());
         }
@@ -3697,6 +3744,7 @@ impl App {
         self.exec_engine_commands(held, killer_world::engine_input::InputAction::Hold, dt);
         self.profile.lap("tick", Instant::now());
         self.drive_joystick();
+        self.run_mobile_hud();
         self.tick_dialogs();
         self.animate(dt);
         self.request_hover();
@@ -3816,6 +3864,10 @@ impl App {
                 let size_text = if button == crate::touch_hud::Button::Attack { 15.0 } else { 11.0 };
                 painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
             }
+        }
+        if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
+            let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect() };
+            self.mobile_hud.paint(&stage.egui.ctx, &view);
         }
         if let Some(knob) = self.joystick.knob() {
             let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
@@ -4117,7 +4169,7 @@ impl App {
         let chat_focused = self.game_ui.as_ref().is_some_and(|ui| ui.chat_focused());
         if cfg!(any(target_os = "ios", target_os = "android")) {
             let lobby_text = lobby_c4 && self.lobby_c4.as_ref().is_some_and(|c4| c4.wants_text(self.lobby.screen));
-            let wanted = chat_focused || lobby_text;
+            let wanted = chat_focused || lobby_text || (self.screen == Screen::World && self.mobile_hud.wants_keyboard());
             if wanted != self.keyboard_shown {
                 stage.window.set_ime_allowed(wanted);
                 self.keyboard_shown = wanted;
@@ -4345,6 +4397,12 @@ impl ApplicationHandler for App {
                         let size = crate::gpu::surface_size(&stage.window);
                         let screen = (f64::from(size.width), f64::from(size.height));
                         let scale = stage.window.scale_factor();
+                        if self.mobile_hud.captures(&stage.egui.ctx, &touch) {
+                            if let Some(stage) = self.stage.as_mut() {
+                                let _ = stage.egui.state.on_window_event(&stage.window, &WindowEvent::Touch(touch));
+                            }
+                            return;
+                        }
                         let (consumed, fired) = self.touch_hud.handle(touch, screen, scale);
                         if let Some(button) = fired {
                             self.press_touch_button(button);

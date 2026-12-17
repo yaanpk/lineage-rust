@@ -689,7 +689,14 @@ impl Client {
         for (index, item) in item_names.iter().enumerate() {
             search_order.item.entry(item.id).or_insert(index as u32);
         }
-        let skill_names = self.table(&language.table_name("skillname"), skillname::read)?;
+        let skill_names = if classic_names.is_empty() {
+            self.table(&language.table_name("skillname"), skillname::read)?
+        } else {
+            let name = language.table_name("skillname");
+            self.read_system_file(&name)
+                .and_then(|body| l2_dat::classic::read_skillname(&body).map_err(|e| AssetError::Table(name.clone(), e)))
+                .or_else(|error| classic_fallback(&name, error))?
+        };
         for (index, skill) in skill_names.iter().enumerate() {
             search_order.skill.entry((skill.id, skill.level)).or_insert(index as u32);
         }
