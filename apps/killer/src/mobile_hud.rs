@@ -718,3 +718,27 @@ mod tests {
         assert_eq!(html_action("link html/x.htm"), Some(NetCommand::LinkHtml { link: "html/x.htm".into() }));
     }
 }
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+
+    #[test]
+    fn hud_draws_shapes_on_a_phone_sized_screen() {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(1.0);
+        let world = World::default();
+        let mut hud = MobileHud::default();
+        let mut shapes = 0;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(873.0, 393.0))), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let view = MobileView { world: &world, tables: None, chat: Vec::new() };
+                hud.paint(ui.ctx(), &view);
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes.len();
+        }
+        assert!(shapes > 5, "only {shapes} shapes");
+    }
+}

@@ -3864,6 +3864,9 @@ impl App {
                 let size_text = if button == crate::touch_hud::Button::Attack { 15.0 } else { 11.0 };
                 painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
             }
+            let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
+            let bottom = (f64::from(size.1) * per_point) as f32;
+            painter.text(egui::pos2(6.0, bottom - 4.0), egui::Align2::LEFT_BOTTOM, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
             let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect() };
