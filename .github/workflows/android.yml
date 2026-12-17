@@ -5,6 +5,9 @@ on:
   push:
     branches: [mobile/android, classic-286]
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -31,6 +34,12 @@ jobs:
         with:
           name: Killer-apk
           path: target/release/apk/Killer.apk
+      - name: Publicar APK no ramo apk
+        run: |
+          mkdir -p /tmp/pub && cp target/release/apk/Killer.apk /tmp/pub/ && cd /tmp/pub
+          git init -q -b apk && git add Killer.apk
+          git -c user.name=ci -c user.email=ci@local commit -q -m "APK de ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" apk
       - name: Diagnóstico do APK
         if: always()
         run: |
