@@ -113,7 +113,7 @@ impl MobileHud {
         self.radar(ctx, view, screen);
         self.menu_buttons(ctx, screen);
         self.skill_bar(ctx, view, screen);
-        self.chat_box(ctx, view);
+        self.chat_box(ctx, view, screen);
         match self.panel {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
             Panel::Skills => self.skills_window(ctx, view, screen),
@@ -282,17 +282,18 @@ impl MobileHud {
         });
     }
 
-    fn chat_box(&mut self, ctx: &egui::Context, view: &MobileView) {
-        let pos = pos2(6.0, 86.0);
+    fn chat_box(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        // Bottom-left, like the phone clients: the lines, with the Chat button under them.
+        let pos = pos2(6.0, screen.bottom() - (12.0 * 5.0 + 8.0) - 32.0);
         egui::Area::new(egui::Id::new("m_chat")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
-            let width = 270.0;
+            let width = 240.0;
             let lines: Vec<String> = view.chat.iter().rev().filter_map(|line| chat_text(line)).take(5).collect();
             let height = 12.0 * 5.0 + 8.0;
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let p = ui.painter();
             p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(0, 0, 0, 110));
             for (i, line) in lines.iter().rev().enumerate() {
-                p.text(rect.min + vec2(5.0, 4.0 + i as f32 * 12.0), Align2::LEFT_TOP, short(line, 52), FontId::proportional(10.0), Color32::from_gray(235));
+                p.text(rect.min + vec2(5.0, 4.0 + i as f32 * 12.0), Align2::LEFT_TOP, short(line, 46), FontId::proportional(10.0), Color32::from_gray(235));
             }
             ui.horizontal(|ui| {
                 if self.chat_open {

@@ -3839,7 +3839,7 @@ impl App {
         if cfg!(any(target_os = "ios", target_os = "android")) && self.joystick.knob().is_none() && self.screen == Screen::World && self.world_view.is_some() {
             let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
             let radius = (self.joystick.radius() * per_point) as f32;
-            let center = egui::pos2((f64::from(size.0) * 0.16 * per_point) as f32, (f64::from(size.1) * 0.74 * per_point) as f32);
+            let center = egui::pos2((f64::from(size.0) * 0.16 * per_point) as f32, (f64::from(size.1) * 0.52 * per_point) as f32);
             let painter = stage.egui.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("joystick")));
             painter.circle(center, radius, egui::Color32::from_rgba_unmultiplied(20, 24, 32, 45), egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(220, 230, 255, 90)));
             painter.circle(center, radius * 0.4, egui::Color32::from_rgba_unmultiplied(235, 242, 255, 70), egui::Stroke::NONE);
@@ -3865,8 +3865,7 @@ impl App {
                 painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
             }
             let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
-            let bottom = (f64::from(size.1) * per_point) as f32;
-            painter.text(egui::pos2(6.0, bottom - 4.0), egui::Align2::LEFT_BOTTOM, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
+            painter.text(egui::pos2(226.0, 8.0), egui::Align2::LEFT_TOP, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
             let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect() };

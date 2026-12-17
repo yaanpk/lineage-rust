@@ -26,7 +26,7 @@ pub enum Layout {
 /// Refuses packages saved with another layout, such as custom content made with other tools.
 pub(super) fn check_layout(package: &Package) -> Result<Layout, Error> {
     match (package.version, package.licensee) {
-        LAYOUT => Ok(Layout::HighFive),
+        LAYOUT | (133, 40) => Ok(Layout::HighFive),
         (123, 28 | 30 | 31) => Ok(Layout::Interlude),
         CHRONICLE4_LAYOUT | (123, 26) => Ok(Layout::Chronicle4),
         UNLICENSED_LAYOUT | (117, 0) => Ok(Layout::Unlicensed),
@@ -173,7 +173,8 @@ pub fn read_skeletal_mesh_as<'a>(package: &'a Package, file: impl Into<ue2_core:
     // LodMesh
     let version = reader.i32()?;
     reader.i32()?; // vertex count
-    skip_array(reader, 4)?; // packed vertices of the older mesh format
+    // packed vertices of the older mesh format; Lineage packages from version 133 store them as plain vectors
+    skip_array(reader, if package.version >= 133 { 12 } else { 4 })?;
     let textures = array(reader, |reader| Ok(package.object_at(reader.compact()?)?))?;
     let scale = vector(reader)?;
     let origin = vector(reader)?;
@@ -209,6 +210,9 @@ pub fn read_skeletal_mesh_as<'a>(package: &'a Package, file: impl Into<ue2_core:
     }
     if version >= 6 {
         reader.u8()?;
+    }
+    if version >= 7 {
+        reader.u8()?; // Lineage Classic meshes (package version 133) carry one more byte
     }
 
     // SkeletalMesh

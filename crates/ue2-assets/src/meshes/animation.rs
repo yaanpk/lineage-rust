@@ -252,6 +252,11 @@ fn sequence(package: &Package, reader: &mut Reader<'_>, licensee: u16) -> Result
             },
             object => (package.object_name(object).to_owned(), None, Vec::new()),
         };
+        if package.version >= 131 {
+            // Lineage Classic packages add a UTF-16 string, its length in characters first.
+            let characters = usize::try_from(reader.i32()?).map_err(|_| Error::BadMesh)?;
+            reader.bytes(characters * 2)?;
+        }
         Ok(Notify { time, class, export, classes, properties: Vec::new() })
     })?;
     let rate = reader.f32()?;
