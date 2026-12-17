@@ -246,6 +246,35 @@ pub fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
+/// Classic clients ship no `LineageWarrior.int`: their sequences keep the names the older file
+/// listed, so the human fighter's section, with its suffix swapped, describes every race.
+const WARRIOR_TEMPLATE: &str = include_str!("../tests/fixtures/lineagewarrior.int.txt");
+const PLAYER_SECTIONS: [&str; 18] = [
+    "MFighter", "FFighter", "MMagic", "FMagic", "MElf", "FElf", "MDarkElf", "FDarkElf", "MOrc", "FOrc",
+    "MShaman", "FShaman", "MDwarf", "FDwarf", "MKamael", "FKamael", "MErtheia", "FErtheia",
+];
+/// Section the Classic fallback fills for NPCs whose class has no section of its own.
+pub const NPC_FALLBACK_SECTION: &str = "*npc";
+
+pub fn classic_fallback_sets() -> HashMap<String, AnimSet> {
+    let mut text = String::new();
+    for section in PLAYER_SECTIONS {
+        text.push_str(&WARRIOR_TEMPLATE.replace("MFighter", section));
+        text.push('\n');
+    }
+    text.push_str(&format!("[{NPC_FALLBACK_SECTION}]\n"));
+    for (kind, name) in [
+        ("Turn", "walk_Hand"), ("Walk", "walk_Hand"), ("Run", "run_Hand"), ("Wait", "wait_Hand"),
+        ("AtkWait", "AtkWait_Hand"), ("Atk01", "atk01_Hand"), ("Atk02", "atk01_Hand"), ("Atk03", "atk01_Hand"),
+        ("Death", "death_Hand"), ("DeathWait", "DeathWait_Hand"),
+    ] {
+        for weapon in 0..WEAPON_TYPES {
+            text.push_str(&format!("{kind}AnimName[{weapon}]={name}\n"));
+        }
+    }
+    parse(&text)
+}
+
 pub fn parse(text: &str) -> HashMap<String, AnimSet> {
     let mut sets = HashMap::new();
     let mut section: Option<String> = None;
@@ -366,6 +395,14 @@ impl Entry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn classic_fallback_names_every_race_and_npcs() {
+        let sets = classic_fallback_sets();
+        assert_eq!(sets["mdwarf"].name(AnimKind::Wait, 0), Some("wait_Hand_MDwarf"));
+        assert_eq!(sets["felf"].name(AnimKind::Run, 0), Some("run_Hand_FElf"));
+        assert_eq!(sets[NPC_FALLBACK_SECTION].name(AnimKind::Wait, 3), Some("wait_Hand"));
+    }
+
     use super::*;
 
     const WARRIOR: &str = include_str!("../tests/fixtures/lineagewarrior.int.txt");

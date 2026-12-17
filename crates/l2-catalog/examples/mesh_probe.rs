@@ -10,7 +10,7 @@ fn main() {
                 println!("  ok: {} materiais, animação {:?}", mesh.materials.len(), mesh.animation);
                 if let Some(anim) = mesh.animation.as_deref() {
                     match catalog.mesh_animation(anim) {
-                        Some(a) => println!("  animação ok: {} sequências", a.sequences.len()),
+                        Some(a) => println!("  animação ok: {} sequências: {:?}", a.sequences.len(), a.sequences.iter().map(|s| s.name.as_str()).take(60).collect::<Vec<_>>()),
                         None => println!("  animação NÃO lida"),
                     }
                 }

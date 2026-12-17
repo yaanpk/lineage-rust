@@ -2223,7 +2223,9 @@ pub fn instances_drawn(
             continue;
         }
         let npc = npc_record(tables, &entity.kind);
-        let set = anim_section(&entity.kind, npc.map(|n| n.class.as_str())).and_then(|s| tables.anim_names.get(&s));
+        let set = anim_section(&entity.kind, npc.map(|n| n.class.as_str()))
+            .and_then(|s| tables.anim_names.get(&s))
+            .or_else(|| matches!(entity.kind, EntityKind::Npc { .. }).then(|| tables.anim_names.get(l2_dat::animnames::NPC_FALLBACK_SECTION)).flatten());
         if !visible(entity.position, (entity.collision_radius + entity.collision_height) * BOUNDS_SCALE) {
             continue;
         }

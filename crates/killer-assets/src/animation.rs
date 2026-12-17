@@ -14,7 +14,11 @@ pub struct SequenceTiming {
 pub type LocalPose = Vec<(Quat, Vec3)>;
 
 pub fn sequence_index(anim: &MeshAnimation, name: &str) -> Option<usize> {
-    anim.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(name))
+    anim.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(name)).or_else(|| {
+        // The Classic NPC fallback names hand animations (`wait_Hand`); monsters call them `wait`.
+        let bare = name.len().checked_sub(5).filter(|&cut| name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case("_hand")).map(|cut| &name[..cut])?;
+        anim.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(bare))
+    })
 }
 
 pub fn find_sequence<'a>(anim: &'a MeshAnimation, name: &str) -> Option<&'a Sequence> {

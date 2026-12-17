@@ -793,6 +793,11 @@ impl Client {
                 Err(error) => classic_fallback::<()>(name, error)?,
             }
         }
+        if l2_dat::classic_protocol().is_some() {
+            for (section, set) in animnames::classic_fallback_sets() {
+                sets.entry(section).or_insert(set);
+            }
+        }
         Ok(sets)
     }
 
