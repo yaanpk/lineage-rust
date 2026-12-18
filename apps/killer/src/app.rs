@@ -359,6 +359,8 @@ pub struct App {
     /// Last press of the phone's Back button: a second press within 2 s closes the app.
     back_pressed_at: Option<Instant>,
     quit: bool,
+    /// In the background on a phone: no surface to draw to until `resumed`.
+    suspended: bool,
     started: Instant,
     first_frame: bool,
     audio: Option<crate::ui_audio_host::AudioHost>,
@@ -532,6 +534,7 @@ impl App {
             joystick_sent: None,
             back_pressed_at: None,
             quit: false,
+            suspended: false,
             started: Instant::now(),
             first_frame: true,
             audio: None,
@@ -1546,8 +1549,16 @@ impl App {
             match out {
                 crate::mobile_hud::HudOut::Net(command) => {
                     log::info!("HUD mobile: {command:?}");
+                    if command == NetCommand::TargetCancel {
+                        // The server drops the target without saying so (TargetUnselected
+                        // only goes out on airships), so the client clears it itself, as the
+                        // PC client does on Esc.
+                        self.world.target = None;
+                        self.world.target_color = None;
+                    }
                     self.send(command);
                 }
+                crate::mobile_hud::HudOut::Immersive(on) => crate::platform::set_immersive(on),
                 crate::mobile_hud::HudOut::Act(object_id) => self.select_target(object_id),
                 crate::mobile_hud::HudOut::CloseHtml => self.world.npc_html = None,
                 crate::mobile_hud::HudOut::Button(button) => self.press_touch_button(button),
@@ -4159,6 +4170,10 @@ impl App {
             let wanted = chat_focused || lobby_text || (self.screen == Screen::World && self.mobile_hud.wants_keyboard());
             if wanted != self.keyboard_shown {
                 stage.window.set_ime_allowed(wanted);
+                if !wanted {
+                    // winit hides only a keyboard that opened by itself; this closes it.
+                    crate::platform::hide_keyboard();
+                }
                 self.keyboard_shown = wanted;
             }
         } else if chat_focused {
@@ -4238,9 +4253,31 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if cfg!(any(target_os = "android", target_os = "ios")) && self.stage.is_some() {
+            log::info!("app em segundo plano: desenho pausado");
+            self.suspended = true;
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.stage.is_some() {
+        if let Some(stage) = self.stage.as_mut() {
+            // Back from the background on a phone: the old surface died with the window.
+            if self.suspended {
+                match stage.gpu.recreate_surface(stage.window.clone()) {
+                    Ok(()) => log::info!("voltou do segundo plano: superfície recriada"),
+                    Err(error) => log::error!("voltou do segundo plano: superfície: {error}"),
+                }
+                self.suspended = false;
+                crate::platform::reapply();
+                self.last_frame = Instant::now();
+                stage.window.request_redraw();
+            }
             return;
+        }
+        if cfg!(target_os = "android") {
+            let path = crate::hud_layout::HudLayout::path(&self.client_root);
+            crate::platform::set_immersive(!crate::hud_layout::HudLayout::load(&path).show_system_bars);
         }
         let size = client_viewport(&self.client_root);
         self.start_maximized = saved_maximized(&self.client_root);
@@ -4346,7 +4383,11 @@ impl ApplicationHandler for App {
                 self.save_windows_info();
                 event_loop.exit();
             }
+            WindowEvent::Focused(true) if cfg!(target_os = "android") => crate::platform::reapply(),
             WindowEvent::RedrawRequested => {
+                if self.suspended {
+                    return;
+                }
                 self.frame();
                 self.update_cursor(event_loop);
                 if self.quit {

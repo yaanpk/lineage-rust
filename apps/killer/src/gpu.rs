@@ -9,6 +9,7 @@ pub fn surface_size(window: &Window) -> PhysicalSize<u32> {
 }
 
 pub struct Gpu {
+    instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -45,13 +46,24 @@ impl Gpu {
         log::info!("gpu: configurando superfície {config:?}");
         surface.configure(&device, &config);
         let depth = depth_texture(&device, config.width, config.height);
-        Ok(Self { adapter, surface, device, queue, config, depth })
+        Ok(Self { instance, adapter, surface, device, queue, config, depth })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
         self.reconfigure();
+    }
+
+    /// A phone destroys the window's surface when the app goes to the background; back in
+    /// front, the same window has a new one, which this binds and configures.
+    pub fn recreate_surface(&mut self, window: Arc<Window>) -> Result<(), RenderError> {
+        self.surface = self.instance.create_surface(window.clone()).map_err(|e| RenderError::Device(e.to_string()))?;
+        let size = surface_size(&window);
+        self.config.width = size.width.max(1);
+        self.config.height = size.height.max(1);
+        self.reconfigure();
+        Ok(())
     }
 
     pub fn reconfigure(&mut self) {

@@ -22,6 +22,7 @@ fn android_main(app: AndroidApp) {
     log::info!("pastas: externa={dir:?} interna={:?}", app.internal_data_path());
     let client = dir.map(|path| path.join("L2Killer"));
     log::info!("cliente: {client:?} existe={}", client.as_ref().is_some_and(|c| c.is_dir()));
+    platform::set_android_app(app.clone());
     let event_loop = EventLoop::builder().with_android_app(app).build();
     log::info!("event loop: {}", if event_loop.is_ok() { "ok" } else { "falhou" });
     run(Args { client, ..Args::default() }, event_loop);

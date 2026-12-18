@@ -52,6 +52,7 @@ arboard = { version = "3.6", default-features = false }
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }
 android_logger = "0.14"
+jni = "=0.21.1"
 
 [package.metadata.android]
 package = "dev.killer.client"
@@ -67,7 +68,7 @@ label = "Killer"
 
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
-config_changes = "orientation|keyboardHidden|screenSize"
+config_changes = "orientation|keyboard|keyboardHidden|navigation|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"

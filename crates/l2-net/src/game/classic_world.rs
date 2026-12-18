@@ -1596,3 +1596,41 @@ mod tests {
         }
     }
 }
+
+pub const OP_EX: u8 = 0xfe;
+pub const EX_NPC_QUEST_HTML_MESSAGE: u16 = 0x8e;
+
+/// `ExNpcQuestHtmlMessage` (FE 8E): a quest script's dialog — the NPC, the page and the quest.
+/// It shows like an NPC dialog; the quest id stands where `NpcHtmlMessage` has the item.
+pub fn read_npc_quest_html_message(body: &[u8]) -> Result<super::packets::NpcHtmlMessage> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    let npc_object_id = r.read_d()?;
+    let html = r.read_s()?;
+    let _quest_id = r.read_d().unwrap_or(0);
+    Ok(super::packets::NpcHtmlMessage { npc_object_id, html, item_id: 0 })
+}
+
+/// The sub-opcode of an `FE` packet.
+pub fn ex_opcode(body: &[u8]) -> Option<u16> {
+    (body.len() >= 3 && body[0] == OP_EX).then(|| u16::from_le_bytes([body[1], body[2]]))
+}
+
+#[cfg(test)]
+mod quest_html_tests {
+    use super::*;
+
+    #[test]
+    fn quest_dialog_reads_like_an_npc_dialog() {
+        let mut body = vec![0xfe, 0x8e, 0x00];
+        body.extend(0x1234_5678i32.to_le_bytes());
+        for unit in "<html>oi</html>".encode_utf16().chain([0]) {
+            body.extend(unit.to_le_bytes());
+        }
+        body.extend(255i32.to_le_bytes());
+        assert_eq!(ex_opcode(&body), Some(EX_NPC_QUEST_HTML_MESSAGE));
+        let html = read_npc_quest_html_message(&body).unwrap();
+        assert_eq!((html.npc_object_id, html.html.as_str()), (0x1234_5678, "<html>oi</html>"));
+    }
+}

@@ -24,6 +24,8 @@ pub enum HudOut {
     CloseHtml,
     /// The attack / next target / pick up buttons.
     Button(crate::touch_hud::Button),
+    /// The padlock: true hides the phone's status and navigation bars (game only).
+    Immersive(bool),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,8 @@ pub struct MobileHud {
     radar_range: f32,
     chat_open: bool,
     chat_text: String,
+    /// The chat line just opened: its text box takes the focus (and the keyboard) once.
+    chat_focus: bool,
     /// The touch the HUD took on its `Started`, so the rest of that finger goes to egui too.
     captured: Option<u64>,
     pub pending: Vec<HudOut>,
@@ -86,6 +90,7 @@ impl Default for MobileHud {
             radar_range: 2500.0,
             chat_open: false,
             chat_text: String::new(),
+            chat_focus: false,
             captured: None,
             pending: Vec::new(),
             inv_filter: 0,
@@ -325,6 +330,23 @@ impl MobileHud {
             }
             if square_button(ui, minus, Glyph::Minus, false, egui::Id::new("m_zoom_out")).clicked() {
                 self.radar_range = (self.radar_range * 1.6).min(12000.0);
+            }
+            // The padlock: locked keeps the phone's bars away, open lets them show.
+            let locked = !self.layout.show_system_bars;
+            let lock = Rect::from_min_size(pos2(map.right() - 30.0, map.bottom() - 32.0), vec2(24.0, 24.0));
+            if square_button(ui, lock, if locked { Glyph::LockClosed } else { Glyph::LockOpen }, locked, egui::Id::new("m_lock")).clicked() {
+                self.layout.show_system_bars = locked;
+                self.pending.push(HudOut::Immersive(!self.layout.show_system_bars));
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.saved.show_system_bars = self.layout.show_system_bars;
+                }
+                if let Some(path) = &self.layout_path {
+                    let mut saved = self.editor.as_ref().map_or_else(|| self.layout.clone(), |e| e.saved.clone());
+                    saved.show_system_bars = self.layout.show_system_bars;
+                    if let Err(error) = saved.save(path) {
+                        log::warn!("não deu pra salvar o cadeado em {}: {error}", path.display());
+                    }
+                }
             }
             let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
             ui.painter().text(pos2(map.right(), map.bottom() + 20.0), Align2::RIGHT_TOP, build, FontId::proportional(8.0), Color32::from_gray(120));
@@ -574,23 +596,56 @@ impl MobileHud {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if self.chat_open {
-                    let edit = ui.add(egui::TextEdit::singleline(&mut self.chat_text).desired_width(width - 100.0).hint_text("mensagem"));
-                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if text_button(ui, "Enviar", vec2(52.0, 26.0), false, PANEL) || enter {
-                        let text = std::mem::take(&mut self.chat_text);
-                        if !text.trim().is_empty() {
-                            let kind = TABS[self.chat_tab].1.unwrap_or(0);
-                            self.pending.push(HudOut::Net(NetCommand::Say { text, kind, target: String::new() }));
-                        }
-                    }
-                    if glyph_button(ui, Glyph::Close, vec2(30.0, 26.0)) {
-                        self.chat_open = false;
-                    }
-                } else if text_button(ui, "Chat", vec2(64.0, 26.0), false, PANEL) {
-                    self.chat_open = true;
+                if text_button(ui, "Chat", vec2(64.0, 26.0), self.chat_open, PANEL) {
+                    self.chat_open = !self.chat_open;
+                    self.chat_focus = self.chat_open;
                 }
             });
+        });
+        if self.chat_open {
+            self.chat_input(ctx, screen, TABS[self.chat_tab].1.unwrap_or(0), TABS[self.chat_tab].0);
+        }
+    }
+
+    /// The line being typed, at the top of the screen where the phone's keyboard can't cover
+    /// it. Sending, the × or putting the keyboard away closes it, and the keyboard with it.
+    fn chat_input(&mut self, ctx: &egui::Context, screen: Rect, kind: i32, tab: &str) {
+        let width = (screen.width() * 0.6).clamp(300.0, 560.0);
+        let pos = pos2(screen.center().x - width / 2.0, screen.top() + 6.0);
+        egui::Area::new(egui::Id::new("m_chat_input")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(14, 12, 10, 240))
+                .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(width - 12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(tab).size(12.0).color(GOLD));
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.chat_text)
+                                .desired_width(width - 190.0)
+                                .font(FontId::proportional(15.0))
+                                .hint_text("mensagem"),
+                        );
+                        if std::mem::take(&mut self.chat_focus) {
+                            edit.request_focus();
+                        }
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let send = text_button(ui, "Enviar", vec2(62.0, 30.0), false, Color32::from_rgb(40, 90, 55)) || enter;
+                        let close = glyph_button(ui, Glyph::Close, vec2(36.0, 30.0));
+                        if send {
+                            let text = std::mem::take(&mut self.chat_text);
+                            if !text.trim().is_empty() {
+                                self.pending.push(HudOut::Net(NetCommand::Say { text, kind, target: String::new() }));
+                            }
+                            self.chat_open = false;
+                        } else if close || (!edit.has_focus() && !ui.input(|i| i.pointer.any_down())) {
+                            // The ×, or a tap away from the line: stop typing.
+                            self.chat_open = false;
+                        }
+                    });
+                });
         });
     }
 
@@ -599,8 +654,11 @@ impl MobileHud {
         let width = (screen.width() * 0.52).clamp(280.0, 520.0);
         let height = (screen.height() - 24.0).max(180.0);
         let mut close = false;
+        // Drag a window by its frame or title to move it off what it covers.
         egui::Area::new(egui::Id::new(id))
-            .fixed_pos(pos2(screen.center().x - width / 2.0, screen.top() + 12.0))
+            .default_pos(pos2(screen.center().x - width / 2.0, screen.top() + 12.0))
+            .movable(true)
+            .constrain(true)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let frame = egui::Frame::new().fill(Color32::from_rgba_premultiplied(16, 13, 10, 240)).inner_margin(egui::Margin::same(10));
@@ -804,7 +862,9 @@ impl MobileHud {
         let mut close = false;
         let mut clicked = None;
         egui::Area::new(egui::Id::new("m_html"))
-            .fixed_pos(pos2(left, top))
+            .default_pos(pos2(left, top))
+            .movable(true)
+            .constrain(true)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
@@ -1255,6 +1315,8 @@ enum Glyph {
     Book,
     Person,
     Menu,
+    LockClosed,
+    LockOpen,
 }
 
 /// Line drawings, since the font has no icon glyphs.
@@ -1307,6 +1369,25 @@ fn draw_glyph(p: &egui::Painter, glyph: Glyph, c: Pos2, r: f32, color: Color32) 
         Glyph::Menu => {
             for k in [-0.5, 0.0, 0.5] {
                 p.line_segment([c + vec2(-r * 0.75, r * k), c + vec2(r * 0.75, r * k)], Stroke::new(2.0, color));
+            }
+        }
+        Glyph::LockClosed | Glyph::LockOpen => {
+            let body = Rect::from_center_size(c + vec2(0.0, r * 0.35), vec2(r * 1.6, r * 1.2));
+            p.rect_filled(body, CornerRadius::same(2), color);
+            // The shackle, an arch over the body; open, it lifts and swings to the right.
+            let (lift, shift) = if glyph == Glyph::LockOpen { (r * 0.35, r * 0.55) } else { (0.0, 0.0) };
+            let base = body.top() - lift;
+            let arch_r = r * 0.55;
+            let centre = pos2(c.x + shift, base);
+            let points: Vec<Pos2> = (0..=12).map(|k| {
+                let a = std::f32::consts::PI * k as f32 / 12.0;
+                centre + vec2(-arch_r * a.cos(), -arch_r * a.sin() * 1.2)
+            }).collect();
+            let stroke = Stroke::new(r * 0.28, color);
+            p.add(egui::Shape::line(points, stroke));
+            p.line_segment([pos2(centre.x - arch_r, base), pos2(centre.x - arch_r, body.top() + 1.0)], stroke);
+            if glyph == Glyph::LockClosed {
+                p.line_segment([pos2(centre.x + arch_r, base), pos2(centre.x + arch_r, body.top() + 1.0)], stroke);
             }
         }
     }

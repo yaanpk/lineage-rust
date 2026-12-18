@@ -419,6 +419,13 @@ impl Session {
             cw::OP_SHORT_CUT_REGISTER => world(cw::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
             cw::OP_MY_TARGET_SELECTED => world(cw::read_my_target_selected(body).map(WorldEvent::MyTargetSelected)),
             hw::OP_NPC_HTML_MESSAGE => world(c4::read_npc_html_message(body).map(WorldEvent::NpcHtmlMessage)),
+            cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_NPC_QUEST_HTML_MESSAGE) => world(cw::read_npc_quest_html_message(body).map(WorldEvent::NpcHtmlMessage)),
+            cw::OP_EX => {
+                if first_unread(0xfe00_0000 | u32::from(cw::ex_opcode(body).unwrap_or(0))) {
+                    log::info!("pacote Classic FE {:#06x} ({} bytes) ainda sem leitor; ignorado", cw::ex_opcode(body).unwrap_or(0), body.len());
+                }
+                (None, Vec::new(), None)
+            }
             cw::OP_CREATURE_SAY => world(cw::read_creature_say(body).map(WorldEvent::Say2)),
             cw::OP_CHAR_INFO => world(cw::read_char_info(body).map(|info| WorldEvent::CharInfo(Box::new(info)))),
             cw::OP_ITEM_LIST => match cw::read_item_list(body) {
@@ -448,7 +455,9 @@ impl Session {
                 world(update.map(WorldEvent::InventoryUpdate))
             }
             _ => {
-                log::debug!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
+                if first_unread(u32::from(opcode)) {
+                    log::info!("pacote Classic {opcode:#04x} ({} bytes) ainda sem leitor; ignorado", body.len());
+                }
                 (None, Vec::new(), None)
             }
         }
@@ -1777,3 +1786,9 @@ mod tests {
     }
 }
 
+/// True the first time a Classic packet without a reader arrives, so the log names each one
+/// once (which NPC windows still need a reader) without a line per packet.
+fn first_unread(code: u32) -> bool {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+    SEEN.lock().map(|mut seen| seen.get_or_insert_with(Default::default).insert(code)).unwrap_or(false)
+}

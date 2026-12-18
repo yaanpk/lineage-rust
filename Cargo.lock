@@ -2819,6 +2819,7 @@ dependencies = [
  "egui-winit",
  "env_logger",
  "glam",
+ "jni 0.21.1",
  "killer-assets",
  "killer-font",
  "killer-platform",

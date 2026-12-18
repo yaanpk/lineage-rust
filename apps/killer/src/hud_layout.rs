@@ -162,6 +162,10 @@ pub struct HudLayout {
     pub profiles: [Profile; 2],
     #[serde(default)]
     pub active: usize,
+    /// The padlock open: the phone's status and navigation bars stay on screen. Locked (the
+    /// default) the game takes the whole screen and a swipe only peeks at them.
+    #[serde(default)]
+    pub show_system_bars: bool,
 }
 
 impl HudLayout {
