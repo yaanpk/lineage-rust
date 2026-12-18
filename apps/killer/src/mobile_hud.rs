@@ -56,6 +56,15 @@ enum Panel {
     Teleport,
 }
 
+/// The character window's tabs, as on the PC client: status, skills, actions, clan, quests.
+const HUB_TABS: [(&str, Panel, &str); 5] = [
+    ("Status", Panel::Character, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Character"),
+    ("Skills", Panel::Skills, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Skill"),
+    ("Ações", Panel::Actions, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Action"),
+    ("Clã", Panel::Clan, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Clan"),
+    ("Missões", Panel::Quests, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Quest"),
+];
+
 #[path = "mobile_windows.rs"]
 mod windows;
 use windows::Picked;
@@ -238,6 +247,17 @@ impl MobileHud {
             self.shop_amount = 1;
         }
         self.shop_seen = shop;
+        let hub = HUB_TABS.iter().position(|t| t.1 == self.panel);
+        match hub {
+            Some(tab) => {
+                let icons: Vec<Option<egui::TextureId>> = HUB_TABS.iter().map(|t| self.icon(Some(t.2.to_string()))).collect();
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("m_hub"), tab);
+                    d.insert_temp(egui::Id::new("m_hub_icons"), icons);
+                });
+            }
+            None => ctx.data_mut(|d| d.remove::<usize>(egui::Id::new("m_hub"))),
+        }
         if view.world.windows.teleport_ui {
             self.panel = Panel::Teleport;
             self.teleport_pick = None;
@@ -258,6 +278,11 @@ impl MobileHud {
             Panel::Macros => self.macros_window(ctx, view, screen),
             Panel::Teleport => self.teleport_window(ctx, view, screen),
             Panel::None => {}
+        }
+        if let Some(tab) = ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new("m_hub_click"))) {
+            if self.panel != Panel::None {
+                self.open_panel(HUB_TABS[tab].1);
+            }
         }
         self.html_window(ctx, view, screen);
     }
@@ -727,6 +752,11 @@ impl MobileHud {
     }
 
     fn framed_window_wide(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        // Status, skills, actions, clan and quests share one window with the PC client's tab
+        // row, so the window stays put while the tab changes.
+        let hub: Option<usize> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub")));
+        let hub_icons: Vec<Option<egui::TextureId>> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub_icons"))).unwrap_or_default();
+        let id = if hub.is_some() { "m_win_hub" } else { id };
         let width = width.min(screen.width() - 8.0);
         let height = (screen.height() - 24.0).max(180.0);
         let mut close = false;
@@ -751,6 +781,31 @@ impl MobileHud {
                         }
                     });
                     ui.add(egui::Separator::default().spacing(6.0));
+                    if let Some(open) = hub {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for (i, label) in HUB_TABS.iter().map(|t| t.0).enumerate() {
+                                let (rect, response) = ui.allocate_exact_size(vec2(46.0, 40.0), Sense::click());
+                                let on = open == i;
+                                let p = ui.painter();
+                                let fill = if on { Color32::from_rgb(86, 68, 36) } else if response.is_pointer_button_down_on() { Color32::from_rgb(50, 42, 30) } else { Color32::from_rgb(26, 23, 19) };
+                                p.rect(rect, CornerRadius::same(4), fill, Stroke::new(if on { 2.0 } else { 1.0 }, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
+                                match hub_icons.get(i).copied().flatten() {
+                                    Some(texture) => {
+                                        let tint = if on { Color32::WHITE } else { Color32::from_gray(150) };
+                                        p.image(texture, Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(MENU_ICON_UV, MENU_ICON_UV)), tint);
+                                    }
+                                    None => {
+                                        p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), if on { GOLD } else { Color32::from_gray(170) });
+                                    }
+                                }
+                                if response.clicked() && !on {
+                                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("m_hub_click"), i));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     add(ui);
                 });
                 gold_outline(ui.painter(), response.response.rect);
@@ -759,34 +814,66 @@ impl MobileHud {
         close
     }
 
+    /// The status tab, laid out like the PC client's: name and clan, level and class, the
+    /// four bars, then combat, basic and social stats in dark boxes.
     fn character_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let closed = Self::framed_window(ctx, "m_win_character", "Personagem", screen, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_character", "Status", screen, |ui| {
             let s = &view.world.stats;
-            if let Some(me) = view.world.me.as_ref() {
-                ui.label(egui::RichText::new(format!("{}  —  nível {}", me.name, me.level)).color(GOLD).size(15.0));
-                let pair = |v: Option<(i32, i32)>| v.map_or("-".to_string(), |(a, b)| format!("{a} / {b}"));
-                ui.label(format!("HP {}   MP {}   CP {}", pair(me.hp), pair(me.mp), pair(me.cp)));
-            }
-            ui.separator();
-            egui::Grid::new("m_stats").num_columns(4).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
-                let rows = [
-                    ("P.Atk", s.p_atk, "M.Atk", s.m_atk),
-                    ("P.Def", s.p_def, "M.Def", s.m_def),
-                    ("Precisão", s.accuracy, "Evasão", s.evasion),
-                    ("Crítico", s.critical, "Vel. Ataque", s.atk_spd),
-                    ("Vel. Conjuração", s.cast_spd, "SP", s.sp),
-                    ("STR", s.str_, "INT", s.int_),
-                    ("DEX", s.dex, "WIT", s.wit),
-                    ("CON", s.con, "MEN", s.men),
-                    ("Peso", s.load, "Peso máx.", s.max_load),
-                ];
-                for (a, va, b, vb) in rows {
-                    ui.label(a);
-                    ui.label(egui::RichText::new(va.to_string()).color(Color32::WHITE));
-                    ui.label(b);
-                    ui.label(egui::RichText::new(vb.to_string()).color(Color32::WHITE));
-                    ui.end_row();
-                }
+            let Some(me) = view.world.me.as_ref() else { return };
+            let class_id = match me.kind {
+                EntityKind::Player { class_id, .. } => class_id,
+                _ => 0,
+            };
+            let class = view.tables.and_then(|t| u32::try_from(class_id).ok().and_then(|c| t.sysstring.get(&(killer_ui::gm_event::CLASS_NAME_BASE + c)).cloned())).unwrap_or_default();
+            let clan = view.world.pledge.as_ref().filter(|p| p.clan_id != 0).and_then(|p| view.world.pledges.get(&p.clan_id).map(|r| r.name.clone())).unwrap_or_else(|| "—".into());
+            let exp = view.world.user_extras.as_ref().map_or(0.0, |extras| extras.exp_percent);
+            egui::ScrollArea::vertical().id_salt("status_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&me.name).size(15.0).color(Color32::WHITE).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("Clã  {clan}")).size(12.0).color(Color32::from_gray(190)));
+                    });
+                });
+                ui.label(egui::RichText::new(format!("Nv {}  {class}", me.level)).size(13.0).color(GOLD));
+                let width = ui.available_width();
+                let half = (width - 8.0) / 2.0;
+                let (bars, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
+                let p = ui.painter();
+                let bar = |col: f32, row: f32| Rect::from_min_size(bars.min + vec2(col * (half + 8.0), row * 20.0), vec2(half, 16.0));
+                draw_bar(p, bar(0.0, 0.0), me.hp, Color32::from_rgb(190, 40, 40), "HP");
+                draw_bar(p, bar(1.0, 0.0), me.cp, Color32::from_rgb(210, 150, 40), "CP");
+                draw_bar(p, bar(0.0, 1.0), me.mp, Color32::from_rgb(40, 90, 200), "MP");
+                let exp_rect = bar(1.0, 1.0);
+                p.rect_filled(exp_rect, CornerRadius::same(2), Color32::from_gray(28));
+                p.rect_filled(Rect::from_min_size(exp_rect.min, vec2(exp_rect.width() * (exp as f32 / 100.0).clamp(0.0, 1.0), exp_rect.height())), CornerRadius::same(2), Color32::from_rgb(150, 140, 200));
+                p.text(exp_rect.center(), Align2::CENTER_CENTER, format!("EXP {exp:.2}%   SP {}", s.sp), FontId::proportional(10.5), Color32::WHITE);
+                let section = |ui: &mut egui::Ui, title: &str, rows: &[(&str, String, &str, String)]| {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(title).size(12.5).color(GOLD));
+                    egui::Frame::new().fill(Color32::from_rgb(16, 15, 13)).stroke(Stroke::new(1.0, EDGE)).corner_radius(CornerRadius::same(3)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Grid::new(title).num_columns(4).spacing(vec2(10.0, 4.0)).min_col_width((ui.available_width() - 30.0) / 4.0).show(ui, |ui| {
+                            for (a, va, b, vb) in rows {
+                                ui.label(egui::RichText::new(*a).size(12.0).color(Color32::from_gray(185)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(va).size(12.0).color(Color32::WHITE)));
+                                ui.label(egui::RichText::new(*b).size(12.0).color(Color32::from_gray(185)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(vb).size(12.0).color(Color32::WHITE)));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                };
+                let n = |v: i32| v.to_string();
+                section(ui, "Combate", &[
+                    ("P. Atk.", n(s.p_atk), "M. Atk.", n(s.m_atk)),
+                    ("P. Def.", n(s.p_def), "M. Def.", n(s.m_def)),
+                    ("Precisão", n(s.accuracy), "Evasão", n(s.evasion)),
+                    ("Crítico", n(s.critical), "Velocidade", n(me.run_speed)),
+                    ("Vel. Atk.", n(s.atk_spd), "Vel. Cast.", n(s.cast_spd)),
+                ]);
+                section(ui, "Básico", &[("STR", n(s.str_), "DEX", n(s.dex)), ("CON", n(s.con), "INT", n(s.int_)), ("WIT", n(s.wit), "MEN", n(s.men))]);
+                let weight = if s.max_load > 0 { format!("{:.0}%", s.load as f32 * 100.0 / s.max_load as f32) } else { "—".into() };
+                section(ui, "Social", &[("Karma", n(me.karma), "Modo PvP", if me.pvp_flag != 0 { "sim".into() } else { "não".into() }), ("Peso", weight, "Alcance", n(s.attack_range))]);
             });
         });
         if closed {
@@ -1796,6 +1883,7 @@ mod preview {
                 });
             }
             Ok("actions") => hud.panel = Panel::Actions,
+            Ok("status") => hud.panel = Panel::Character,
             Ok("menu") => hud.panel = Panel::Menu,
             Ok("system") => hud.panel = Panel::System,
             Ok("chat") => {

@@ -886,11 +886,14 @@ impl MobileHud {
             game_tabs(ui, "clan", &mut tab, &["Informações"]);
             match view.world.pledge.as_ref().filter(|p| p.clan_id != 0) {
                 Some(pledge) => {
-                    let name = view.world.pledges.get(&pledge.clan_id).map(|p| format!("{p:?}")).unwrap_or_default();
-                    ui.label(egui::RichText::new(format!("Clã nº {}", pledge.clan_id)).size(15.0).color(GOLD));
-                    if !name.is_empty() {
-                        ui.label(egui::RichText::new(short(&name, 80)).size(11.0).color(Color32::from_gray(180)));
+                    let record = view.world.pledges.get(&pledge.clan_id);
+                    let name = record.map(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("nº {}", pledge.clan_id));
+                    ui.label(egui::RichText::new(format!("Clã  {name}")).size(15.0).color(GOLD));
+                    if let Some(ally) = record.map(|r| r.ally_name.clone()).filter(|n| !n.is_empty()) {
+                        ui.label(egui::RichText::new(format!("Aliança  {ally}")).size(12.0).color(Color32::from_gray(190)));
                     }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("A lista de membros ainda não chega neste app.").size(11.0).color(Color32::from_gray(150)));
                 }
                 None => {
                     ui.label(egui::RichText::new("Você não está em um clã.").size(14.0).color(Color32::from_gray(200)));
