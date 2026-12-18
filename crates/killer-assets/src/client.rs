@@ -54,6 +54,9 @@ pub const ITEM_ICON_LOAD_FAILED: &str = "NWindow.BlackTexture";
 pub struct DatTables {
     pub npcgrp: NpcTable,
     pub rotation_rates: crate::pawn_rotation::RotationRates,
+    /// Classic only: (CollisionRadius, CollisionHeight) of each NPC's class, which the Classic
+    /// `NpcInfo` no longer carries.
+    pub npc_collision: HashMap<u32, (f32, f32)>,
     pub chargrp: Vec<CharTemplate>,
     pub chargrp_high_five: Vec<l2_dat::chargrp::CharRowHighFive>,
     pub hairgrp: Vec<HairRow>,
@@ -521,6 +524,21 @@ impl Client {
         crate::pawn_rotation::RotationRates { players, npcs }
     }
 
+    pub fn npc_collisions(&mut self, npcs: &NpcTable) -> HashMap<u32, (f32, f32)> {
+        let mut classes: HashMap<String, Option<(f32, f32)>> = HashMap::new();
+        let mut out = HashMap::new();
+        for npc in npcs.iter().filter(|npc| !npc.class.eq_ignore_ascii_case("None") && !npc.class.is_empty()) {
+            let size = *classes.entry(npc.class.to_ascii_lowercase()).or_insert_with(|| {
+                let defaults = self.class_float_defaults(&npc.class, &["CollisionRadius", "CollisionHeight"]).ok()?;
+                Some((*defaults.get("CollisionRadius")?, *defaults.get("CollisionHeight")?))
+            });
+            if let Some(size) = size {
+                out.insert(npc.id, size);
+            }
+        }
+        out
+    }
+
     fn class_property_defaults<T>(&mut self, path: &str, names: &[&str], read: impl for<'p> Fn(&ue2_assets::Property<'p>, &'p Package) -> Option<T>) -> Result<HashMap<String,T>,AssetError> {
         let mut current = path.to_owned();
         let mut visited = HashSet::new();
@@ -705,6 +723,7 @@ impl Client {
         }
         let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read)?);
         let rotation_rates = self.rotation_rates(&npcs);
+        let npc_collision = if l2_dat::classic_protocol().is_some() { self.npc_collisions(&npcs) } else { HashMap::new() };
         let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if !classic_names.is_empty() {
             let rows = self
                 .read_system_file("chargrp.dat")
@@ -725,6 +744,7 @@ impl Client {
         };
         Ok(DatTables {
             rotation_rates,
+            npc_collision,
             npcgrp: npcs,
             chargrp,
             chargrp_high_five,

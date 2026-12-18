@@ -360,7 +360,8 @@ pub fn read_npc_info(body: &[u8], previous: Option<&NpcInfo>) -> Result<Option<(
         npc.lhand = m.read_d()?;
     }
     if has(b::STOP_MODE) {
-        npc.alike_dead = m.read_c()? != 0;
+        // The server writes `!isDead()`: 1 for a living NPC.
+        npc.alike_dead = m.read_c()? == 0;
     }
     if has(b::MOVE_MODE) {
         npc.running = m.read_c()? != 0;
@@ -920,7 +921,7 @@ mod tests {
         }
         body.extend(1.0f32.to_le_bytes());
         body.extend(1.0f32.to_le_bytes());
-        body.extend([0u8, 1u8]);
+        body.extend([1u8, 1u8]);
         body.extend(0i32.to_le_bytes());
         for value in [2444i32, 1192, 2444, 1192] {
             body.extend(value.to_le_bytes());
@@ -930,6 +931,7 @@ mod tests {
         let (npc, vitals) = read_npc_info(&body, None).unwrap().unwrap();
         assert_eq!((npc.object_id, npc.npc_id, npc.x, npc.y, npc.z), (0x1000_397e, 30080, 83396, 147904, -3400));
         assert!(npc.running);
+        assert!(!npc.alike_dead);
         assert_eq!((vitals.hp, vitals.max_hp), (Some(2444), Some(2444)));
     }
 

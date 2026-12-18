@@ -1082,6 +1082,13 @@ impl App {
                     let teleported = matches!(&event, WorldEvent::TeleportToLocation(t) if self.world.me.as_ref().is_some_and(|me| me.object_id == t.target_id));
                     let placed_from = event.placed_object().and_then(|id| self.world.entity(id)).map(|entity| entity.position);
                     self.world.apply_world(&event);
+                    if let (WorldEvent::NpcInfo(npc), Some(tables)) = (&event, self.tables.as_deref())
+                        && let Some(&(radius, height)) = u32::try_from(npc.npc_id).ok().and_then(|id| tables.npc_collision.get(&id))
+                        && let Some(entity) = self.world.entity_mut(npc.object_id)
+                    {
+                        entity.collision_radius = radius;
+                        entity.collision_height = height;
+                    }
                     self.script_bridge(&event);
                     let deferred = self.world.teleport_announce;
                     if let WorldEvent::TeleportToLocation(t) = &event
