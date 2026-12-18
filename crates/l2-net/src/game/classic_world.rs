@@ -1634,3 +1634,36 @@ mod quest_html_tests {
         assert_eq!((html.npc_object_id, html.html.as_str()), (0x1234_5678, "<html>oi</html>"));
     }
 }
+
+pub const OP_QUEST_LIST: u8 = 0x86;
+
+/// `QuestList` of Classic: h count, then per quest d id and d condition bits; a fixed
+/// one-time-quest mask follows, which the client does not need.
+pub fn read_quest_list(body: &[u8]) -> Result<super::packets::QuestList> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let declared = usize::from(r.read_h()?);
+    if declared > r.remaining() / 8 {
+        return Err(WireError::TooLong);
+    }
+    let mut quests = Vec::with_capacity(declared);
+    for _ in 0..declared {
+        let quest_id = r.read_d()?;
+        let cond = r.read_d()?;
+        quests.push(super::packets::QuestState { quest_id, cond });
+    }
+    Ok(super::packets::QuestList { quests, extras: Vec::new() })
+}
+
+#[cfg(test)]
+mod quest_list_tests {
+    #[test]
+    fn quest_list_ignores_the_mask() {
+        let mut body = vec![0x86, 1, 0];
+        body.extend(255i32.to_le_bytes());
+        body.extend(3i32.to_le_bytes());
+        body.extend([0u8; 128]);
+        let list = super::read_quest_list(&body).unwrap();
+        assert_eq!((list.quests.len(), list.quests[0].quest_id, list.quests[0].cond), (1, 255, 3));
+    }
+}

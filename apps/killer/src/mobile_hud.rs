@@ -22,6 +22,8 @@ pub enum HudOut {
     /// Acts on an object the way a tap on it in the world would (talk, attack, pick up).
     Act(i32),
     CloseHtml,
+    /// "Sair do jogo" in the system menu.
+    Quit,
     /// The attack / next target / pick up buttons.
     Button(crate::touch_hud::Button),
     /// The padlock: true hides the phone's status and navigation bars (game only).
@@ -35,8 +37,18 @@ enum Panel {
     Inventory,
     Skills,
     Character,
+    /// The main menu, with the PC client's windows and their hotkeys.
     Menu,
+    Actions,
+    Quests,
+    Clan,
+    Map,
+    System,
 }
+
+#[path = "mobile_windows.rs"]
+mod windows;
+use windows::Picked;
 
 #[derive(Debug)]
 pub struct MobileHud {
@@ -57,6 +69,10 @@ pub struct MobileHud {
     shift: bool,
     chat_tab: usize,
     target_info: bool,
+    skill_tab: usize,
+    action_tab: usize,
+    /// The slot picked in the open window, for the bar under its grid.
+    picked: Option<Picked>,
     /// Where the player put each part, and the file it is saved in (next to the client).
     layout: HudLayout,
     layout_path: Option<std::path::PathBuf>,
@@ -98,6 +114,9 @@ impl Default for MobileHud {
             shift: false,
             chat_tab: 0,
             target_info: false,
+            skill_tab: 0,
+            action_tab: 0,
+            picked: None,
             layout: HudLayout::default(),
             layout_path: None,
             editor: None,
@@ -186,7 +205,12 @@ impl MobileHud {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
             Panel::Skills => self.skills_window(ctx, view, screen),
             Panel::Character => self.character_window(ctx, view, screen),
-            Panel::Menu => self.menu_window(ctx, view, screen),
+            Panel::Menu => self.main_menu_window(ctx, screen),
+            Panel::Actions => self.actions_window(ctx, view, screen),
+            Panel::Quests => self.quests_window(ctx, view, screen),
+            Panel::Clan => self.clan_window(ctx, view, screen),
+            Panel::Map => self.map_window(ctx, view, screen),
+            Panel::System => self.system_window(ctx, screen),
             Panel::None => {}
         }
         self.html_window(ctx, view, screen);
@@ -335,18 +359,7 @@ impl MobileHud {
             let locked = !self.layout.show_system_bars;
             let lock = Rect::from_min_size(pos2(map.right() - 30.0, map.bottom() - 32.0), vec2(24.0, 24.0));
             if square_button(ui, lock, if locked { Glyph::LockClosed } else { Glyph::LockOpen }, locked, egui::Id::new("m_lock")).clicked() {
-                self.layout.show_system_bars = locked;
-                self.pending.push(HudOut::Immersive(!self.layout.show_system_bars));
-                if let Some(editor) = self.editor.as_mut() {
-                    editor.saved.show_system_bars = self.layout.show_system_bars;
-                }
-                if let Some(path) = &self.layout_path {
-                    let mut saved = self.editor.as_ref().map_or_else(|| self.layout.clone(), |e| e.saved.clone());
-                    saved.show_system_bars = self.layout.show_system_bars;
-                    if let Err(error) = saved.save(path) {
-                        log::warn!("não deu pra salvar o cadeado em {}: {error}", path.display());
-                    }
-                }
+                self.toggle_lock();
             }
             let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
             ui.painter().text(pos2(map.right(), map.bottom() + 20.0), Align2::RIGHT_TOP, build, FontId::proportional(8.0), Color32::from_gray(120));
@@ -640,8 +653,7 @@ impl MobileHud {
                                 self.pending.push(HudOut::Net(NetCommand::Say { text, kind, target: String::new() }));
                             }
                             self.chat_open = false;
-                        } else if close || (!edit.has_focus() && !ui.input(|i| i.pointer.any_down())) {
-                            // The ×, or a tap away from the line: stop typing.
+                        } else if close {
                             self.chat_open = false;
                         }
                     });
@@ -654,11 +666,11 @@ impl MobileHud {
         let width = (screen.width() * 0.52).clamp(280.0, 520.0);
         let height = (screen.height() - 24.0).max(180.0);
         let mut close = false;
-        // Drag a window by its frame or title to move it off what it covers.
+        let mut dragged = Vec2::ZERO;
+        let base = pos2(screen.center().x - width / 2.0, screen.top() + 12.0);
+        let pos = window_pos(ctx, id, base, vec2(width, height), screen);
         egui::Area::new(egui::Id::new(id))
-            .default_pos(pos2(screen.center().x - width / 2.0, screen.top() + 12.0))
-            .movable(true)
-            .constrain(true)
+            .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let frame = egui::Frame::new().fill(Color32::from_rgba_premultiplied(16, 13, 10, 240)).inner_margin(egui::Margin::same(10));
@@ -666,103 +678,21 @@ impl MobileHud {
                     ui.set_width(width - 20.0);
                     ui.set_height(height - 20.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(title).size(16.0).color(GOLD).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if glyph_button(ui, Glyph::Close, vec2(40.0, 34.0)) {
-                                close = true;
-                            }
-                        });
+                        // The title bar is the handle: drag it to move the window.
+                        let (bar, handle) = ui.allocate_exact_size(vec2(ui.available_width() - 46.0, 34.0), Sense::drag());
+                        ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, title, FontId::proportional(16.0), GOLD);
+                        dragged = handle.drag_delta();
+                        if glyph_button(ui, Glyph::Close, vec2(40.0, 34.0)) {
+                            close = true;
+                        }
                     });
                     ui.add(egui::Separator::default().spacing(6.0));
                     add(ui);
                 });
                 gold_outline(ui.painter(), response.response.rect);
             });
+        move_window(ctx, id, dragged);
         close
-    }
-
-    fn inventory_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
-            let items = &view.world.inventory.items;
-            ui.horizontal(|ui| {
-                for (i, label) in ["Tudo", "Equipado", "Consumíveis"].iter().enumerate() {
-                    if ui.selectable_label(self.inv_filter == i, *label).clicked() {
-                        self.inv_filter = i;
-                    }
-                }
-                ui.label(format!("{} itens", items.len()));
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if items.is_empty() {
-                    ui.label("Inventário vazio (o servidor ainda não mandou a lista).");
-                }
-                for item in items {
-                    let keep = match self.inv_filter {
-                        1 => item.equipped,
-                        2 => item.type2 == 5,
-                        _ => true,
-                    };
-                    if !keep {
-                        continue;
-                    }
-                    let name = item_name(view.tables, item.item_id);
-                    let enchant = if item.enchant > 0 { format!("+{} ", item.enchant) } else { String::new() };
-                    let count = if item.count > 1 { format!(" ({})", item.count) } else { String::new() };
-                    let equipped = if item.equipped { "[E] " } else { "" };
-                    let text = egui::RichText::new(format!("{equipped}{enchant}{name}{count}")).size(13.0).color(if item.equipped { GOLD } else { Color32::WHITE });
-                    let icon = self.icon(item_icon_name(view.tables, item.item_id));
-                    ui.horizontal(|ui| {
-                        icon_box(ui, icon, 30.0);
-                        if ui.add_sized([ui.available_width() - 40.0, 30.0], egui::Button::new(text)).clicked() {
-                            self.pending.push(HudOut::Net(NetCommand::UseItem { object_id: item.object_id, ctrl: false }));
-                        }
-                        if ui.add_sized([34.0, 30.0], egui::Button::new("★")).clicked() {
-                            self.add_shortcut(view, 1, item.object_id, 0);
-                        }
-                    });
-                }
-            });
-        });
-        if closed {
-            self.panel = Panel::None;
-        }
-    }
-
-    fn skills_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let closed = Self::framed_window(ctx, "m_win_skills", "Habilidades", screen, |ui| {
-            ui.label("Toque no nome para usar. ★ põe na barra de skills (segure o slot para tirar).");
-            ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if view.world.skills.is_empty() {
-                    ui.label("Nenhuma skill recebida do servidor ainda.");
-                }
-                for passive in [false, true] {
-                    ui.label(egui::RichText::new(if passive { "Passivas" } else { "Ativas" }).color(GOLD).strong());
-                    for skill in view.world.skills.iter().filter(|s| s.passive == passive) {
-                        let name = skill_name(view.tables, skill.id, skill.level);
-                        let icon = self.icon(skill_icon_name(view.tables, skill.id, skill.level));
-                        ui.horizontal(|ui| {
-                            icon_box(ui, icon, 30.0);
-                            let text = egui::RichText::new(format!("{name}  Lv {}", skill.level)).size(13.0);
-                            let width = ui.available_width() - if passive { 0.0 } else { 40.0 };
-                            let clicked = ui.add_sized([width, 30.0], egui::Button::new(text)).clicked();
-                            if !passive {
-                                if clicked {
-                                    self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: skill.id, ctrl: false, shift: false }));
-                                }
-                                if ui.add_sized([34.0, 30.0], egui::Button::new("★")).clicked() {
-                                    self.add_shortcut(view, 2, skill.id, skill.level);
-                                }
-                            }
-                        });
-                    }
-                }
-            });
-        });
-        if closed {
-            self.panel = Panel::None;
-        }
     }
 
     fn character_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
@@ -800,48 +730,6 @@ impl MobileHud {
         }
     }
 
-    fn menu_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut start_edit = false;
-        let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
-            let sitting = view.world.me.as_ref().is_some_and(|me| me.sitting);
-            let wide = |ui: &mut egui::Ui, label: &str| ui.add_sized([ui.available_width(), 36.0], egui::Button::new(egui::RichText::new(label).size(14.0))).clicked();
-            if wide(ui, if sitting { "Levantar" } else { "Sentar" }) {
-                self.pending.push(HudOut::Net(NetCommand::ChangeWaitType { standing: sitting }));
-            }
-            let running = view.world.me.as_ref().is_none_or(|me| me.running);
-            if wide(ui, if running { "Andar" } else { "Correr" }) {
-                self.pending.push(HudOut::Net(NetCommand::ChangeMoveType { running: !running }));
-            }
-            if wide(ui, "Pegar item do chão") {
-                if let Some(item) = nearest(view.world, |e| matches!(e.kind, EntityKind::Item { .. })) {
-                    self.pending.push(HudOut::Act(item));
-                }
-            }
-            if wide(ui, "Alvo mais próximo") {
-                if let Some(mob) = nearest(view.world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead) {
-                    self.pending.push(HudOut::Act(mob));
-                }
-            }
-            if wide(ui, "Saudar") {
-                self.pending.push(HudOut::Net(NetCommand::SocialAction { action: 2 }));
-            }
-            if wide(ui, "Editar HUD") {
-                start_edit = true;
-            }
-            ui.separator();
-            if wide(ui, "Voltar à seleção de personagem") {
-                self.pending.push(HudOut::Net(NetCommand::Restart));
-                self.panel = Panel::None;
-            }
-        });
-        if start_edit {
-            self.start_editing();
-        }
-        if closed {
-            self.panel = Panel::None;
-        }
-    }
-
     /// The NPC dialog, on the left like the PC client's: a tall dark window with a gold frame.
     fn html_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(html) = view.world.npc_html.as_ref() else { return };
@@ -861,16 +749,18 @@ impl MobileHud {
             .inner_margin(egui::Margin::same(8));
         let mut close = false;
         let mut clicked = None;
+        let html_pos = window_pos(ctx, "m_html", pos2(left, top), vec2(width + 16.0, 120.0), screen);
+        let mut dragged = Vec2::ZERO;
         egui::Area::new(egui::Id::new("m_html"))
-            .default_pos(pos2(left, top))
-            .movable(true)
-            .constrain(true)
+            .fixed_pos(html_pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&title).size(14.0).color(GOLD).strong());
+                        let (bar, handle) = ui.allocate_exact_size(vec2(ui.available_width() - 44.0, 32.0), Sense::drag());
+                        ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, &title, FontId::proportional(14.0), GOLD);
+                        dragged = handle.drag_delta();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if glyph_button(ui, Glyph::Close, vec2(38.0, 32.0)) {
                                 close = true;
@@ -888,6 +778,7 @@ impl MobileHud {
         {
             self.pending.push(HudOut::Net(command));
         }
+        move_window(ctx, "m_html", dragged);
         if close {
             self.pending.push(HudOut::CloseHtml);
         }
@@ -922,6 +813,22 @@ impl MobileHud {
             gold_frame(ui.painter(), rect);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, elem.label(), FontId::proportional(13.0), Color32::from_gray(190));
         });
+    }
+
+    /// The padlock: flips the phone's bars and saves the choice at once.
+    fn toggle_lock(&mut self) {
+        self.layout.show_system_bars = !self.layout.show_system_bars;
+        self.pending.push(HudOut::Immersive(!self.layout.show_system_bars));
+        if let Some(editor) = self.editor.as_mut() {
+            editor.saved.show_system_bars = self.layout.show_system_bars;
+        }
+        if let Some(path) = &self.layout_path {
+            let mut saved = self.editor.as_ref().map_or_else(|| self.layout.clone(), |e| e.saved.clone());
+            saved.show_system_bars = self.layout.show_system_bars;
+            if let Err(error) = saved.save(path) {
+                log::warn!("não deu pra salvar o cadeado em {}: {error}", path.display());
+            }
+        }
     }
 
     fn start_editing(&mut self) {
@@ -1137,14 +1044,18 @@ impl MobileHud {
     }
 
     fn toggle(&mut self, panel: Panel) {
-        self.panel = if self.panel == panel { Panel::None } else { panel };
+        if self.panel == panel {
+            self.panel = Panel::None;
+        } else {
+            self.open_panel(panel);
+        }
     }
 
     /// Puts a skill (kind 2) or item (kind 1) on the first free slot of the shown page, through
     /// the server so it is kept like the PC client's shortcuts.
     fn add_shortcut(&mut self, view: &MobileView, kind: i32, id: i32, level: i32) {
         let used = page_shortcuts(view.world, self.page);
-        if let Some(free) = (0..SKILL_SLOTS as i32).find(|slot| !used.contains_key(slot)) {
+        if let Some(free) = (0..WHEEL_SLOTS as i32).find(|slot| !used.contains_key(slot)) {
             let character_type = if kind == 2 { level } else { 1 };
             self.pending.push(HudOut::Net(NetCommand::ShortcutReg { kind, slot: self.page * SHORTCUT_SLOTS_PER_PAGE + free, id, character_type }));
         }
@@ -1287,6 +1198,25 @@ const ATTACK_R: f32 = 40.0;
 const WHEEL_INNER: f32 = 98.0;
 const WHEEL_OUTER: f32 = 152.0;
 const CHAT_W: f32 = 280.0;
+
+/// Where a window is: its default place plus how far it was dragged (kept in egui's memory,
+/// so it reopens where it was left), held inside the screen.
+fn window_pos(ctx: &egui::Context, id: &str, base: Pos2, size: Vec2, screen: Rect) -> Pos2 {
+    let offset: Vec2 = ctx.data(|d| d.get_temp(egui::Id::new((id, "offset")))).unwrap_or_default();
+    let min = screen.min;
+    let max = (screen.max - size).max(min);
+    let pos = (base + offset).clamp(min, max);
+    if pos - base != offset {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new((id, "offset")), pos - base));
+    }
+    pos
+}
+
+fn move_window(ctx: &egui::Context, id: &str, delta: Vec2) {
+    if delta != Vec2::ZERO {
+        ctx.data_mut(|d| *d.get_temp_mut_or_default::<Vec2>(egui::Id::new((id, "offset"))) += delta);
+    }
+}
 
 fn wheel_center(screen: Rect) -> Pos2 {
     pos2(screen.right() - 12.0 - ATTACK_R, screen.bottom() - 12.0 - ATTACK_R)
@@ -1636,6 +1566,24 @@ mod preview {
             .iter()
             .map(|&(slot, skill_id)| l2_net::game::packets::Shortcut { slot, kind: l2_net::game::packets::ShortcutKind::Skill { skill_id, level: 1 }, character_type: 1 })
             .collect();
+        let item = |object_id: i32, item_id: i32, count: i32, type2: i16, equipped: bool, enchant: i16| l2_net::game::packets::InventoryItem {
+            type1: 0, object_id, item_id, count, type2, custom_type1: 0, equipped, body_part: 0, enchant, custom_type2: 0,
+        };
+        world.inventory.items = vec![
+            item(100, 57, 1_234_567, 4, false, 0),
+            item(101, 2369, 1, 0, true, 4),
+            item(102, 1146, 1, 1, true, 0),
+            item(103, 1147, 1, 1, true, 0),
+            item(104, 1060, 87, 5, false, 0),
+            item(105, 1835, 4210, 5, false, 0),
+            item(106, 736, 12, 5, false, 0),
+            item(107, 1864, 300, 5, false, 0),
+            item(108, 1869, 45, 5, false, 0),
+            item(109, 112, 1, 2, false, 0),
+        ];
+        world.stats.load = 3120;
+        world.stats.max_load = 69000;
+        world.skills.extend([(16, 9), (56, 12), (99, 2), (130, 1), (1001, 3), (1011, 5)].map(|(id, level)| SkillEntry { id, level, passive: false }));
         world.npc_html = std::env::var("HUD_PREVIEW_HTML").ok().map(|path| l2_net::game::packets::NpcHtmlMessage { npc_object_id: 7, html: std::fs::read_to_string(path).unwrap(), item_id: 0 });
         world
     }
@@ -1725,8 +1673,23 @@ mod preview {
             line(4, "Clarice", "boa noite clã!"),
         ];
         let mut hud = MobileHud::default();
-        if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "skills") {
-            hud.panel = Panel::Skills;
+        match std::env::var("HUD_PREVIEW_PANEL").as_deref() {
+            Ok("skills") => {
+                hud.panel = Panel::Skills;
+                hud.picked = Some(Picked::Skill(1177));
+            }
+            Ok("inventory") => {
+                hud.panel = Panel::Inventory;
+                hud.picked = Some(Picked::Item(101));
+            }
+            Ok("actions") => hud.panel = Panel::Actions,
+            Ok("menu") => hud.panel = Panel::Menu,
+            Ok("system") => hud.panel = Panel::System,
+            Ok("chat") => {
+                hud.chat_open = true;
+                hud.chat_focus = true;
+            }
+            _ => {}
         }
         if std::env::var("HUD_PREVIEW_EDIT").is_ok() {
             hud.layout_path = Some(std::env::temp_dir().join("hud_preview_layout.json"));

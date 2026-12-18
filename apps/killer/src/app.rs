@@ -1559,6 +1559,10 @@ impl App {
                     self.send(command);
                 }
                 crate::mobile_hud::HudOut::Immersive(on) => crate::platform::set_immersive(on),
+                crate::mobile_hud::HudOut::Quit => {
+                    log::info!("HUD mobile: sair do jogo");
+                    self.quit = true;
+                }
                 crate::mobile_hud::HudOut::Act(object_id) => self.select_target(object_id),
                 crate::mobile_hud::HudOut::CloseHtml => self.world.npc_html = None,
                 crate::mobile_hud::HudOut::Button(button) => self.press_touch_button(button),

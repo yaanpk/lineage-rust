@@ -1,0 +1,568 @@
+//! The game's own windows on the phone, laid out like the PC client's: the main menu with its
+//! hotkeys, the inventory (Alt+V) as a grid of slots with the PC's tabs, skills (Alt+K),
+//! actions (Alt+C), quests (Alt+U), clan (Alt+N), map (Alt+M) and the system menu (Alt+X).
+//! Tap a slot to pick it; the bar under the grid uses it or puts it on the shortcut wheel.
+
+use super::*;
+
+const SLOT: f32 = 42.0;
+const SLOT_GAP: f32 = 4.0;
+
+/// What the bar under a grid is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Picked {
+    Item(i32),
+    Skill(i32),
+    Action(i32),
+}
+
+/// A tab row in the PC client's look: dark tabs, the open one lit and gold.
+pub(super) fn game_tabs(ui: &mut egui::Ui, id: &str, selected: &mut usize, labels: &[&str]) -> bool {
+    let width = ui.available_width();
+    let tab_w = (width / labels.len().max(1) as f32).min(118.0);
+    let (row, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let mut changed = false;
+    for (i, label) in labels.iter().enumerate() {
+        let rect = Rect::from_min_size(row.min + vec2(i as f32 * tab_w, 0.0), vec2(tab_w - 3.0, 30.0));
+        let response = ui.interact(rect, egui::Id::new((id, "tab", i)), Sense::click());
+        let on = *selected == i;
+        let p = ui.painter();
+        let fill = if on { Color32::from_rgb(82, 64, 34) } else if response.is_pointer_button_down_on() { Color32::from_rgb(50, 42, 30) } else { Color32::from_rgb(28, 24, 19) };
+        p.rect(rect, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, fill, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
+        p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.5), if on { GOLD } else { Color32::from_gray(175) });
+        if response.clicked() && !on {
+            *selected = i;
+            changed = true;
+        }
+    }
+    ui.painter().line_segment([pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, GOLD));
+    ui.add_space(4.0);
+    changed
+}
+
+/// One slot of a grid: the dark square, the icon and a gold frame when it is the picked one.
+fn slot(ui: &mut egui::Ui, icon: Option<egui::TextureId>, fallback: &str, picked: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(SLOT, SLOT), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
+    match icon {
+        Some(texture) => {
+            let tint = if response.is_pointer_button_down_on() { Color32::from_gray(150) } else { Color32::WHITE };
+            p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        }
+        None => {
+            p.text(rect.center(), Align2::CENTER_CENTER, wrap_label(fallback, 6, 3), FontId::proportional(8.0), Color32::from_gray(200));
+        }
+    }
+    let stroke = if picked { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(70, 62, 48)) };
+    p.rect_stroke(rect, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+    response
+}
+
+/// Lays `count` slots out in rows that fill the width; `draw` paints slot `i` and returns its
+/// response. Returns the index tapped.
+fn grid(ui: &mut egui::Ui, count: usize, mut draw: impl FnMut(&mut egui::Ui, usize) -> egui::Response) -> Option<usize> {
+    let columns = (((ui.available_width() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize).max(1);
+    let mut tapped = None;
+    ui.spacing_mut().item_spacing = vec2(SLOT_GAP, SLOT_GAP);
+    for row in 0..count.div_ceil(columns) {
+        ui.horizontal(|ui| {
+            for i in row * columns..((row + 1) * columns).min(count) {
+                if draw(ui, i).clicked() {
+                    tapped = Some(i);
+                }
+            }
+        });
+    }
+    tapped
+}
+
+/// The bar under a grid: what is picked, and what can be done with it.
+fn detail_bar(ui: &mut egui::Ui, icon: Option<egui::TextureId>, title: &str, line: &str, buttons: &[&str]) -> Option<usize> {
+    let mut pressed = None;
+    ui.add(egui::Separator::default().spacing(4.0));
+    ui.horizontal(|ui| {
+        icon_box(ui, icon, 36.0);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - buttons.len() as f32 * 78.0).max(80.0));
+            ui.label(egui::RichText::new(short(title, 40)).size(13.0).color(GOLD).strong());
+            if !line.is_empty() {
+                ui.label(egui::RichText::new(short(line, 60)).size(10.5).color(Color32::from_gray(190)));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (i, label) in buttons.iter().enumerate().rev() {
+                if text_button(ui, label, vec2(72.0, 34.0), false, if i == 0 { Color32::from_rgb(40, 90, 55) } else { PANEL }) {
+                    pressed = Some(i);
+                }
+            }
+        });
+    });
+    pressed
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Separator::default().spacing(4.0));
+    ui.label(egui::RichText::new(text).size(11.0).color(Color32::from_gray(160)));
+}
+
+impl MobileHud {
+    /// The main menu: the PC client's menu icons, each with its hotkey.
+    pub(super) fn main_menu_window(&mut self, ctx: &egui::Context, screen: Rect) {
+        const ENTRIES: [(&str, &str, &str, Panel); 8] = [
+            ("Personagem", "Alt+T", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Character", Panel::Character),
+            ("Inventário", "Alt+V", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Inventory", Panel::Inventory),
+            ("Habilidades", "Alt+K", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Skill", Panel::Skills),
+            ("Ações", "Alt+C", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Action", Panel::Actions),
+            ("Missões", "Alt+U", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Quest", Panel::Quests),
+            ("Clã", "Alt+N", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Clan", Panel::Clan),
+            ("Mapa", "Alt+M", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Map", Panel::Map),
+            ("Sistema", "Alt+X", "L2UI_CT1.Icon.Icon_DF_MenuWnd_SystemMenu", Panel::System),
+        ];
+        let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.2.to_string()))).collect();
+        let mut open = None;
+        let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
+            let width = ui.available_width();
+            let (w, h, gap) = ((width - 3.0 * 8.0) / 4.0, 86.0, 8.0);
+            let (area, _) = ui.allocate_exact_size(vec2(width, 2.0 * h + gap), Sense::hover());
+            for (i, (label, key, _, panel)) in ENTRIES.iter().enumerate() {
+                let rect = Rect::from_min_size(area.min + vec2((i % 4) as f32 * (w + gap), (i / 4) as f32 * (h + gap)), vec2(w, h));
+                let response = ui.interact(rect, egui::Id::new(("m_main_menu", i)), Sense::click());
+                let p = ui.painter();
+                let down = response.is_pointer_button_down_on();
+                p.rect(rect, CornerRadius::same(6), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 30.0), vec2(40.0, 40.0));
+                match icons[i] {
+                    Some(texture) => {
+                        p.image(texture, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(MENU_ICON_UV, MENU_ICON_UV)), Color32::WHITE);
+                    }
+                    None => draw_glyph(p, Glyph::Menu, icon.center(), 14.0, GOLD),
+                }
+                p.text(pos2(rect.center().x, rect.bottom() - 24.0), Align2::CENTER_CENTER, *label, FontId::proportional(12.0), Color32::from_rgb(240, 230, 210));
+                p.text(pos2(rect.center().x, rect.bottom() - 10.0), Align2::CENTER_CENTER, *key, FontId::proportional(9.5), Color32::from_gray(140));
+                if response.clicked() {
+                    open = Some(*panel);
+                }
+            }
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Os mesmos atalhos do jogo no PC. Arraste qualquer janela pela moldura.").size(11.0).color(Color32::from_gray(150)));
+        });
+        if let Some(panel) = open {
+            self.open_panel(panel);
+        } else if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    pub(super) fn open_panel(&mut self, panel: Panel) {
+        self.panel = panel;
+        self.picked = None;
+        if panel == Panel::Quests {
+            self.pending.push(HudOut::Net(NetCommand::RequestQuestList));
+        }
+    }
+
+    /// Alt+V: the PC client's tabs over a grid of slots, adena and weight at the bottom.
+    pub(super) fn inventory_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        const TABS: [&str; 5] = ["Todos", "Equipamento", "Consumíveis", "Materiais", "Missão"];
+        let wanted = |item: &l2_net::game::packets::InventoryItem, tab: usize| match tab {
+            1 => (0..=2).contains(&item.type2),
+            2 => item.type2 == 5 && is_consumable(view.tables, item.item_id),
+            3 => item.type2 == 5 && !is_consumable(view.tables, item.item_id),
+            4 => item.type2 == 3,
+            _ => true,
+        };
+        let items: Vec<l2_net::game::packets::InventoryItem> = view.world.inventory.items.iter().filter(|i| i.item_id != ADENA_ID && wanted(i, self.inv_filter)).cloned().collect();
+        let icons: Vec<Option<egui::TextureId>> = items.iter().map(|i| self.icon(item_icon_name(view.tables, i.item_id))).collect();
+        let picked = match self.picked {
+            Some(Picked::Item(object_id)) => view.world.inventory.items.iter().find(|i| i.object_id == object_id).cloned(),
+            _ => None,
+        };
+        let picked_icon = picked.as_ref().and_then(|i| self.icon(item_icon_name(view.tables, i.item_id)));
+        let adena = view.world.inventory.items.iter().find(|i| i.item_id == ADENA_ID).map_or(0, |i| i.count);
+        let stats = &view.world.stats;
+        let total = view.world.inventory.items.len();
+        let limit = view.world.inventory_limit;
+        let mut tab = self.inv_filter;
+        let mut tapped = None;
+        let mut action = None;
+        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
+            game_tabs(ui, "inv", &mut tab, &TABS);
+            let grid_h = ui.available_height() - if picked.is_some() { 96.0 } else { 54.0 };
+            egui::ScrollArea::vertical().id_salt("inv_grid").max_height(grid_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if items.is_empty() {
+                    ui.label(egui::RichText::new("Nada nesta aba.").color(Color32::from_gray(160)));
+                }
+                tapped = grid(ui, items.len(), |ui, i| {
+                    let item = &items[i];
+                    let response = slot(ui, icons[i], &item_name(view.tables, item.item_id), picked.as_ref().is_some_and(|p| p.object_id == item.object_id));
+                    let rect = response.rect;
+                    let p = ui.painter();
+                    if item.count > 1 {
+                        outlined_text(p, rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &compact_count(item.count), 9.5);
+                    }
+                    if item.enchant > 0 {
+                        outlined_text(p, rect.left_top() + vec2(3.0, 1.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.5);
+                    }
+                    if item.equipped {
+                        let badge = Rect::from_min_size(rect.right_top() + vec2(-13.0, 2.0), vec2(11.0, 11.0));
+                        p.rect_filled(badge, CornerRadius::same(2), Color32::from_rgb(200, 150, 40));
+                        p.text(badge.center(), Align2::CENTER_CENTER, "E", FontId::proportional(8.5), Color32::BLACK);
+                    }
+                    response
+                });
+            });
+            if let Some(item) = &picked {
+                let name = format!("{}{}", if item.enchant > 0 { format!("+{} ", item.enchant) } else { String::new() }, item_name(view.tables, item.item_id));
+                let line = if item.count > 1 { format!("Quantidade: {}", item.count) } else if item.equipped { "Equipado".to_string() } else { String::new() };
+                let use_label = if (0..=2).contains(&item.type2) { if item.equipped { "Tirar" } else { "Equipar" } } else { "Usar" };
+                action = detail_bar(ui, picked_icon, &name, &line, &[use_label, "Atalho"]);
+            }
+            ui.add(egui::Separator::default().spacing(4.0));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Adena: {}", group_digits(adena))).size(12.0).color(GOLD));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let weight = if stats.max_load > 0 { format!("{:.0}%", stats.load as f32 * 100.0 / stats.max_load as f32) } else { "—".into() };
+                    let slots = if limit > 0 { format!("{total}/{limit}") } else { total.to_string() };
+                    ui.label(egui::RichText::new(format!("Peso {weight}   Itens {slots}")).size(12.0).color(Color32::from_gray(200)));
+                });
+            });
+        });
+        if tab != self.inv_filter {
+            self.inv_filter = tab;
+            self.picked = None;
+        }
+        if let Some(i) = tapped {
+            self.picked = Some(Picked::Item(items[i].object_id));
+        }
+        if let (Some(item), Some(button)) = (picked, action) {
+            match button {
+                0 => self.pending.push(HudOut::Net(NetCommand::UseItem { object_id: item.object_id, ctrl: false })),
+                _ => self.add_shortcut(view, 1, item.object_id, 0),
+            }
+        }
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+K: active and passive skills as slots; the bar uses one or puts it on the wheel.
+    pub(super) fn skills_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let mut tab = self.skill_tab;
+        let skills: Vec<l2_net::game::packets::SkillEntry> = view.world.skills.iter().filter(|s| s.passive == (tab == 1)).cloned().collect();
+        let icons: Vec<Option<egui::TextureId>> = skills.iter().map(|s| self.icon(skill_icon_name(view.tables, s.id, s.level))).collect();
+        let picked = match self.picked {
+            Some(Picked::Skill(id)) => view.world.skills.iter().find(|s| s.id == id).cloned(),
+            _ => None,
+        };
+        let picked_icon = picked.as_ref().and_then(|s| self.icon(skill_icon_name(view.tables, s.id, s.level)));
+        let (active, passive) = (view.world.skills.iter().filter(|s| !s.passive).count(), view.world.skills.iter().filter(|s| s.passive).count());
+        let mut tapped = None;
+        let mut action = None;
+        let closed = Self::framed_window(ctx, "m_win_skills", "Habilidades", screen, |ui| {
+            let labels = [format!("Ativas ({active})"), format!("Passivas ({passive})")];
+            game_tabs(ui, "skills", &mut tab, &[labels[0].as_str(), labels[1].as_str()]);
+            let grid_h = ui.available_height() - if picked.is_some() { 64.0 } else { 34.0 };
+            egui::ScrollArea::vertical().id_salt("skill_grid").max_height(grid_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if view.world.skills.is_empty() {
+                    ui.label(egui::RichText::new("O servidor ainda não mandou a lista de skills.").color(Color32::from_gray(160)));
+                }
+                tapped = grid(ui, skills.len(), |ui, i| {
+                    let skill = &skills[i];
+                    let response = slot(ui, icons[i], &skill_name(view.tables, skill.id, skill.level), picked.as_ref().is_some_and(|p| p.id == skill.id));
+                    outlined_text(ui.painter(), response.rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &skill.level.to_string(), 9.0);
+                    response
+                });
+            });
+            match &picked {
+                Some(skill) => {
+                    let name = skill_name(view.tables, skill.id, skill.level);
+                    let line = format!("Nível {}{}", skill.level, if skill.passive { " · passiva" } else { "" });
+                    let buttons: &[&str] = if skill.passive { &[] } else { &["Usar", "Atalho"] };
+                    action = detail_bar(ui, picked_icon, &name, &line, buttons);
+                }
+                None => hint(ui, "Toque numa skill para ver, usar ou pôr nos atalhos."),
+            }
+        });
+        if tab != self.skill_tab {
+            self.skill_tab = tab;
+            self.picked = None;
+        }
+        if let Some(i) = tapped {
+            self.picked = Some(Picked::Skill(skills[i].id));
+        }
+        if let (Some(skill), Some(button)) = (picked, action) {
+            match button {
+                0 => self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: skill.id, ctrl: self.ctrl, shift: self.shift })),
+                _ => self.add_shortcut(view, 2, skill.id, skill.level),
+            }
+        }
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+C: the actions of `ActionName` by category, with their own icons.
+    pub(super) fn actions_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        const TABS: [(&str, &[u32]); 4] = [("Básicas", &[1]), ("Grupo", &[2]), ("Sociais", &[3, 4]), ("Invocação", &[5])];
+        let mut tab = self.action_tab.min(TABS.len() - 1);
+        let actions: Vec<&l2_dat::Action> = view.tables.map(|t| t.actions.iter().filter(|a| TABS[tab].1.contains(&a.category) && !a.name.is_empty()).collect()).unwrap_or_default();
+        let icons: Vec<Option<egui::TextureId>> = actions.iter().map(|a| self.icon((!a.icon.is_empty()).then(|| a.icon.clone()))).collect();
+        let picked = match self.picked {
+            Some(Picked::Action(id)) => view.tables.and_then(|t| t.actions.iter().find(|a| a.id as i32 == id)),
+            _ => None,
+        };
+        let picked_icon = picked.and_then(|a| self.icon((!a.icon.is_empty()).then(|| a.icon.clone())));
+        let mut tapped = None;
+        let mut action = None;
+        let closed = Self::framed_window(ctx, "m_win_actions", "Ações", screen, |ui| {
+            let labels: Vec<&str> = TABS.iter().map(|t| t.0).collect();
+            game_tabs(ui, "actions", &mut tab, &labels);
+            let grid_h = ui.available_height() - if picked.is_some() { 64.0 } else { 34.0 };
+            egui::ScrollArea::vertical().id_salt("action_grid").max_height(grid_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if actions.is_empty() {
+                    ui.label(egui::RichText::new("Nenhuma ação nesta aba.").color(Color32::from_gray(160)));
+                }
+                tapped = grid(ui, actions.len(), |ui, i| slot(ui, icons[i], &actions[i].name, picked.is_some_and(|p| p.id == actions[i].id)));
+            });
+            match picked {
+                Some(a) => action = detail_bar(ui, picked_icon, &a.name, &strip_desc(&a.desc), &["Usar", "Atalho"]),
+                None => hint(ui, "Toque numa ação para usar ou pôr nos atalhos."),
+            }
+        });
+        if tab != self.action_tab {
+            self.action_tab = tab;
+            self.picked = None;
+        }
+        if let Some(i) = tapped {
+            self.picked = Some(Picked::Action(actions[i].id as i32));
+        }
+        if let (Some(a), Some(button)) = (picked, action) {
+            let id = a.id as i32;
+            match button {
+                0 => self.pending.push(HudOut::Net(NetCommand::UseAction { id, ctrl: self.ctrl, shift: self.shift })),
+                _ => self.add_shortcut(view, 3, id, 0),
+            }
+        }
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+U: the quests in progress, by the names in `QuestName`.
+    pub(super) fn quests_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let mut tab = 0;
+        let closed = Self::framed_window(ctx, "m_win_quests", "Missões", screen, |ui| {
+            game_tabs(ui, "quests", &mut tab, &["Em andamento"]);
+            egui::ScrollArea::vertical().id_salt("quest_list").auto_shrink([false, false]).show(ui, |ui| {
+                let quests = &view.world.windows.quests;
+                if quests.is_empty() {
+                    ui.label(egui::RichText::new("Nenhuma missão em andamento.").color(Color32::from_gray(160)));
+                }
+                for quest in quests {
+                    let name = view
+                        .tables
+                        .and_then(|t| t.questname.iter().filter(|((id, _), _)| *id == quest.quest_id).min_by_key(|((_, level), _)| *level).map(|(_, q)| q.title.clone()))
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("Missão {}", quest.quest_id));
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(24, 21, 17));
+                    p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, short(&name, 48), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
+                    p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("etapa {}", quest.cond), FontId::proportional(11.0), Color32::from_gray(160));
+                }
+            });
+        });
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+N: what the client knows of the player's clan.
+    pub(super) fn clan_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let closed = Self::framed_window(ctx, "m_win_clan", "Clã", screen, |ui| {
+            let mut tab = 0;
+            game_tabs(ui, "clan", &mut tab, &["Informações"]);
+            match view.world.pledge.as_ref().filter(|p| p.clan_id != 0) {
+                Some(pledge) => {
+                    let name = view.world.pledges.get(&pledge.clan_id).map(|p| format!("{p:?}")).unwrap_or_default();
+                    ui.label(egui::RichText::new(format!("Clã nº {}", pledge.clan_id)).size(15.0).color(GOLD));
+                    if !name.is_empty() {
+                        ui.label(egui::RichText::new(short(&name, 80)).size(11.0).color(Color32::from_gray(180)));
+                    }
+                }
+                None => {
+                    ui.label(egui::RichText::new("Você não está em um clã.").size(14.0).color(Color32::from_gray(200)));
+                }
+            }
+        });
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+M: a big radar of what is around, with the same zoom as the minimap.
+    pub(super) fn map_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let mut zoom = 0.0f32;
+        let range = self.radar_range * 2.0;
+        let closed = Self::framed_window(ctx, "m_win_map", "Mapa", screen, |ui| {
+            let Some(me) = view.world.me.as_ref() else { return };
+            let side = (ui.available_height() - 40.0).min(ui.available_width()).max(120.0);
+            ui.horizontal(|ui| {
+                let (field, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                let p = ui.painter().with_clip_rect(field);
+                p.rect_filled(field, CornerRadius::same(4), Color32::from_rgb(16, 26, 22));
+                for k in 1..8 {
+                    let f = k as f32 / 8.0;
+                    let stroke = Stroke::new(1.0, Color32::from_rgb(34, 48, 42));
+                    p.line_segment([pos2(field.left() + field.width() * f, field.top()), pos2(field.left() + field.width() * f, field.bottom())], stroke);
+                    p.line_segment([pos2(field.left(), field.top() + field.height() * f), pos2(field.right(), field.top() + field.height() * f)], stroke);
+                }
+                let center = field.center();
+                let scale = side / 2.0 / range;
+                for entity in view.world.entities.values() {
+                    let d = entity.position - me.position;
+                    if d.x.abs() > range || d.y.abs() > range {
+                        continue;
+                    }
+                    let at = center + vec2(d.x * scale, d.y * scale);
+                    let color = match entity.kind {
+                        EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(230, 80, 70),
+                        EntityKind::Npc { .. } => Color32::from_rgb(90, 210, 120),
+                        EntityKind::Player { .. } => Color32::from_rgb(90, 150, 255),
+                        EntityKind::Item { .. } => Color32::from_rgb(240, 210, 80),
+                    };
+                    p.circle_filled(at, if Some(entity.object_id) == view.world.target { 5.0 } else { 3.0 }, color);
+                }
+                p.circle_filled(center, 5.0, Color32::WHITE);
+                ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
+                ui.vertical(|ui| {
+                    for (color, label) in [
+                        (Color32::from_rgb(230, 80, 70), "Monstros"),
+                        (Color32::from_rgb(90, 210, 120), "NPCs"),
+                        (Color32::from_rgb(90, 150, 255), "Jogadores"),
+                        (Color32::from_rgb(240, 210, 80), "Itens"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
+                            ui.label(egui::RichText::new(label).size(12.0).color(Color32::from_gray(210)));
+                        });
+                    }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("{:.0}, {:.0}", me.position.x, me.position.y)).size(11.0).color(Color32::from_gray(170)));
+                    ui.horizontal(|ui| {
+                        if glyph_button(ui, Glyph::Plus, vec2(36.0, 32.0)) {
+                            zoom = -1.0;
+                        }
+                        if glyph_button(ui, Glyph::Minus, vec2(36.0, 32.0)) {
+                            zoom = 1.0;
+                        }
+                    });
+                });
+            });
+        });
+        if zoom < 0.0 {
+            self.radar_range = (self.radar_range / 1.6).max(500.0);
+        } else if zoom > 0.0 {
+            self.radar_range = (self.radar_range * 1.6).min(12000.0);
+        }
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Alt+X: the system menu.
+    pub(super) fn system_window(&mut self, ctx: &egui::Context, screen: Rect) {
+        let mut chosen = None;
+        let locked = !self.layout.show_system_bars;
+        let closed = Self::framed_window(ctx, "m_win_system", "Sistema", screen, |ui| {
+            let entries = [
+                ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela"),
+                (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular"),
+                ("Reiniciar", "volta para a seleção de personagem"),
+                ("Sair do jogo", "fecha o app"),
+            ];
+            for (i, (label, line)) in entries.iter().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                let p = ui.painter();
+                let down = response.is_pointer_button_down_on();
+                p.rect(rect, CornerRadius::same(5), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                p.text(rect.left_top() + vec2(12.0, 6.0), Align2::LEFT_TOP, *label, FontId::proportional(14.0), Color32::from_rgb(240, 230, 210));
+                p.text(rect.left_bottom() + vec2(12.0, -6.0), Align2::LEFT_BOTTOM, *line, FontId::proportional(10.0), Color32::from_gray(150));
+                if response.clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+        match chosen {
+            Some(0) => self.start_editing(),
+            Some(1) => self.toggle_lock(),
+            Some(2) => {
+                self.pending.push(HudOut::Net(NetCommand::Restart));
+                self.panel = Panel::None;
+            }
+            Some(_) => self.pending.push(HudOut::Quit),
+            None if closed => self.panel = Panel::None,
+            None => {}
+        }
+    }
+}
+
+const ADENA_ID: i32 = 57;
+
+/// Potions, scrolls, shots and food — what a tap uses up — against materials, recipes, dyes
+/// and crops, by the `family` column of `EtcItemgrp` (7 material, 6 recipe, 12 dye, 13–17
+/// seeds and crops).
+fn is_consumable(tables: Option<&DatTables>, item_id: i32) -> bool {
+    tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_none_or(|item| !matches!(item.family, 6 | 7 | 12 | 13..=17))
+}
+
+fn compact_count(count: i32) -> String {
+    match count {
+        c if c >= 10_000_000 => format!("{}M", c / 1_000_000),
+        c if c >= 100_000 => format!("{}k", c / 1_000),
+        c => c.to_string(),
+    }
+}
+
+fn group_digits(value: i32) -> String {
+    let digits = value.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
+/// `ActionName` descriptions carry colour codes and line breaks the bar can't show.
+fn strip_desc(desc: &str) -> String {
+    let mut out = String::new();
+    let mut skip = false;
+    for c in desc.replace("\\n", " ").chars() {
+        match c {
+            '<' => skip = true,
+            '>' => skip = false,
+            '\\' | '\n' | '\r' => out.push(' '),
+            c if !skip => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_adena_read_like_the_client() {
+        assert_eq!(compact_count(12), "12");
+        assert_eq!(compact_count(250_000), "250k");
+        assert_eq!(group_digits(1_234_567), "1.234.567");
+        assert_eq!(strip_desc("Sits down.\\nStands up."), "Sits down. Stands up.");
+    }
+}
