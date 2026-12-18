@@ -290,6 +290,11 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         NetCommand::UseAction { id, ctrl, shift } => Some(hw::request_action_use(*id, *ctrl, *shift)),
         NetCommand::ChangeWaitType { .. } => Some(hw::request_action_use(hw::ACTION_SIT_STAND, false, false)),
         NetCommand::ChangeMoveType { .. } => Some(hw::request_action_use(hw::ACTION_WALK_RUN, false, false)),
+        NetCommand::ShortcutReg { kind, slot, id, character_type } if l2_dat::classic_protocol().is_some() => {
+            // The H5 command packs the skill level into `character_type` for skills.
+            let (level, owner) = if *kind == 2 { (*character_type, 1) } else { (0, *character_type) };
+            Some(l2_net::game::classic::request_shortcut_reg(*kind, *slot, *id, level, owner))
+        }
         NetCommand::ShortcutReg { kind, slot, id, character_type } => {
             Some(hw::request_shortcut_reg(*kind, *slot, *id, *character_type))
         }

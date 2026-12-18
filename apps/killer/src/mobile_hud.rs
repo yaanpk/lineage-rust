@@ -9,7 +9,8 @@ use killer_world::chat::ChatLine;
 use killer_world::net::NetCommand;
 use killer_world::world::{Entity, EntityKind, World};
 
-pub const SKILL_SLOTS: usize = 8;
+pub const SKILL_SLOTS: usize = 12;
+pub const SHORTCUT_PAGES: i32 = 10;
 
 /// What the HUD asks the app to do after the frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +34,7 @@ enum Panel {
 #[derive(Debug)]
 pub struct MobileHud {
     panel: Panel,
-    pub skill_bar: [Option<(i32, i32)>; SKILL_SLOTS],
+    page: i32,
     radar_range: f32,
     chat_open: bool,
     chat_text: String,
@@ -47,7 +48,7 @@ impl Default for MobileHud {
     fn default() -> Self {
         MobileHud {
             panel: Panel::None,
-            skill_bar: [None; SKILL_SLOTS],
+            page: 0,
             radar_range: 2500.0,
             chat_open: false,
             chat_text: String::new(),
@@ -113,6 +114,7 @@ impl MobileHud {
         self.radar(ctx, view, screen);
         self.menu_buttons(ctx, screen);
         self.skill_bar(ctx, view, screen);
+        self.buffs(ctx, view);
         self.chat_box(ctx, view, screen);
         match self.panel {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
@@ -246,37 +248,85 @@ impl MobileHud {
         });
     }
 
+    /// The shortcut grid: one page of the shortcuts the server keeps (the PC client's bar), 2 rows
+    /// of 6 big buttons left of the attack buttons. Tapping uses it; holding removes it.
     fn skill_bar(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let slot = 42.0;
-        let total = SKILL_SLOTS as f32 * (slot + 4.0);
-        let pos = pos2(screen.center().x - total / 2.0, screen.bottom() - slot - 8.0);
+        let slot = 50.0;
+        let gap = 5.0;
+        let columns = SKILL_SLOTS / 2;
+        let width = columns as f32 * (slot + gap);
+        let right = screen.right() - 240.0;
+        let pos = pos2((right - width).max(260.0), screen.bottom() - 2.0 * (slot + gap) - 4.0);
+        let shortcuts = page_shortcuts(view.world, self.page);
+        let fallback: Vec<Shortcut> = if view.world.shortcuts.is_empty() { auto_shortcuts(view.world) } else { Vec::new() };
         egui::Area::new(egui::Id::new("m_skillbar")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                for index in 0..SKILL_SLOTS {
-                    let (rect, response) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
-                    let p = ui.painter();
-                    let pressed = response.is_pointer_button_down_on();
-                    let fill = if pressed { Color32::from_rgb(70, 60, 40) } else { PANEL };
-                    p.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                    match self.skill_bar[index] {
-                        Some((id, level)) => {
-                            let name = skill_name(view.tables, id, level);
-                            p.text(rect.center(), Align2::CENTER_CENTER, short(&name, 9), FontId::proportional(8.5), Color32::WHITE);
-                            if response.clicked() {
-                                self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: id, ctrl: false, shift: false }));
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            for row in 0..2 {
+                ui.horizontal(|ui| {
+                    for column in 0..columns {
+                        let index = row * columns + column;
+                        let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
+                        let (rect, response) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
+                        let p = ui.painter();
+                        let pressed = response.is_pointer_button_down_on();
+                        let fill = if pressed { Color32::from_rgb(110, 85, 40) } else { PANEL };
+                        p.rect(rect, CornerRadius::same(10), fill, Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
+                        match content {
+                            Some(shortcut) => {
+                                let (label, color) = shortcut_label(view, shortcut.kind);
+                                p.text(rect.center(), Align2::CENTER_CENTER, wrap_label(&label, 9, 3), FontId::proportional(9.5), color);
+                                if response.clicked() {
+                                    if let Some(command) = shortcut_command(shortcut.kind) {
+                                        self.pending.push(HudOut::Net(command));
+                                    }
+                                }
+                                if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
+                                    self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + index as i32 }));
+                                }
                             }
-                            if response.long_touched() || response.secondary_clicked() {
-                                self.skill_bar[index] = None;
-                            }
-                        }
-                        None => {
-                            p.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), Color32::from_gray(120));
-                            if response.clicked() {
-                                self.panel = Panel::Skills;
+                            None => {
+                                p.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(18.0), Color32::from_gray(110));
+                                if response.clicked() {
+                                    self.panel = Panel::Skills;
+                                }
                             }
                         }
                     }
+                });
+            }
+        });
+        // Page switch, left of the grid.
+        egui::Area::new(egui::Id::new("m_pages")).fixed_pos(pos - vec2(40.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+            if small_button(ui, "▲", vec2(34.0, 30.0)) {
+                self.page = (self.page + SHORTCUT_PAGES - 1) % SHORTCUT_PAGES;
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("{}", self.page + 1), FontId::proportional(15.0), GOLD);
+            if small_button(ui, "▼", vec2(34.0, 30.0)) {
+                self.page = (self.page + 1) % SHORTCUT_PAGES;
+            }
+        });
+    }
+
+    /// Active buffs under the status panel, with the time left.
+    fn buffs(&mut self, ctx: &egui::Context, view: &MobileView) {
+        if view.world.buffs.is_empty() {
+            return;
+        }
+        let elapsed = view.world.buffs_at.map_or(0, |at| at.elapsed().as_secs() as i32);
+        egui::Area::new(egui::Id::new("m_buffs")).fixed_pos(pos2(6.0, 84.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+            ui.set_max_width(330.0);
+            ui.horizontal_wrapped(|ui| {
+                for buff in &view.world.buffs {
+                    let name = skill_name(view.tables, buff.skill_id, i32::from(buff.level));
+                    let left = if buff.duration < 0 { String::new() } else { format_time((buff.duration - elapsed).max(0)) };
+                    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 30.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(20, 30, 50, 200), Stroke::new(1.0, Color32::from_rgb(90, 130, 200)), egui::StrokeKind::Inside);
+                    p.text(rect.center_top() + vec2(0.0, 3.0), Align2::CENTER_TOP, short(&name, 9), FontId::proportional(8.0), Color32::WHITE);
+                    p.text(rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, left, FontId::proportional(8.0), GOLD);
                 }
             });
         });
@@ -356,9 +406,14 @@ impl MobileHud {
                     let count = if item.count > 1 { format!(" ({})", item.count) } else { String::new() };
                     let equipped = if item.equipped { "[E] " } else { "" };
                     let text = egui::RichText::new(format!("{equipped}{enchant}{name}{count}")).size(13.0).color(if item.equipped { GOLD } else { Color32::WHITE });
-                    if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text)).clicked() {
-                        self.pending.push(HudOut::Net(NetCommand::UseItem { object_id: item.object_id, ctrl: false }));
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_sized([ui.available_width() - 40.0, 30.0], egui::Button::new(text)).clicked() {
+                            self.pending.push(HudOut::Net(NetCommand::UseItem { object_id: item.object_id, ctrl: false }));
+                        }
+                        if ui.add_sized([34.0, 30.0], egui::Button::new("★")).clicked() {
+                            self.add_shortcut(view, 1, item.object_id, 0);
+                        }
+                    });
                 }
             });
         });
@@ -389,7 +444,7 @@ impl MobileHud {
                                     self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: skill.id, ctrl: false, shift: false }));
                                 }
                                 if ui.add_sized([34.0, 30.0], egui::Button::new("★")).clicked() {
-                                    self.add_to_bar(skill.id, skill.level);
+                                    self.add_shortcut(view, 2, skill.id, skill.level);
                                 }
                             }
                         });
@@ -478,7 +533,8 @@ impl MobileHud {
         let Some(html) = view.world.npc_html.as_ref() else { return };
         let title = view.world.entity(html.npc_object_id).map(|e| entity_name(e, view.tables)).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into());
         let mut open = true;
-        let pieces = parse_html(&html.html);
+        let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
+        let pieces = parse_html(&html.html, &sysstring);
         egui::Window::new(title)
             .id(egui::Id::new("m_html"))
             .open(&mut open)
@@ -513,13 +569,107 @@ impl MobileHud {
         self.panel = if self.panel == panel { Panel::None } else { panel };
     }
 
-    fn add_to_bar(&mut self, id: i32, level: i32) {
-        if let Some(slot) = self.skill_bar.iter_mut().find(|s| s.is_some_and(|(sid, _)| sid == id)) {
-            *slot = Some((id, level));
-        } else if let Some(slot) = self.skill_bar.iter_mut().find(|s| s.is_none()) {
-            *slot = Some((id, level));
+    /// Puts a skill (kind 2) or item (kind 1) on the first free slot of the shown page, through
+    /// the server so it is kept like the PC client's shortcuts.
+    fn add_shortcut(&mut self, view: &MobileView, kind: i32, id: i32, level: i32) {
+        let used = page_shortcuts(view.world, self.page);
+        if let Some(free) = (0..SKILL_SLOTS as i32).find(|slot| !used.contains_key(slot)) {
+            let character_type = if kind == 2 { level } else { 1 };
+            self.pending.push(HudOut::Net(NetCommand::ShortcutReg { kind, slot: self.page * SHORTCUT_SLOTS_PER_PAGE + free, id, character_type }));
         }
     }
+}
+
+use l2_net::game::packets::{Shortcut, ShortcutKind};
+
+const SHORTCUT_SLOTS_PER_PAGE: i32 = 12;
+
+fn page_shortcuts(world: &World, page: i32) -> std::collections::HashMap<i32, Shortcut> {
+    world
+        .shortcuts
+        .iter()
+        .filter(|s| s.slot / SHORTCUT_SLOTS_PER_PAGE == page && s.slot % SHORTCUT_SLOTS_PER_PAGE < SKILL_SLOTS as i32)
+        .map(|s| (s.slot % SHORTCUT_SLOTS_PER_PAGE, *s))
+        .collect()
+}
+
+/// Until the server sends shortcuts, the grid offers the active skills.
+fn auto_shortcuts(world: &World) -> Vec<Shortcut> {
+    world
+        .skills
+        .iter()
+        .filter(|s| !s.passive)
+        .take(SKILL_SLOTS)
+        .enumerate()
+        .map(|(i, s)| Shortcut { slot: i as i32, kind: ShortcutKind::Skill { skill_id: s.id, level: s.level }, character_type: 1 })
+        .collect()
+}
+
+fn shortcut_command(kind: ShortcutKind) -> Option<NetCommand> {
+    match kind {
+        ShortcutKind::Skill { skill_id, .. } => Some(NetCommand::UseSkill { skill_id, ctrl: false, shift: false }),
+        ShortcutKind::Item { object_id } => Some(NetCommand::UseItem { object_id, ctrl: false }),
+        ShortcutKind::Action { id } => Some(NetCommand::UseAction { id, ctrl: false, shift: false }),
+        _ => None,
+    }
+}
+
+fn shortcut_label(view: &MobileView, kind: ShortcutKind) -> (String, Color32) {
+    match kind {
+        ShortcutKind::Skill { skill_id, level } => (skill_name(view.tables, skill_id, level), Color32::WHITE),
+        ShortcutKind::Item { object_id } => {
+            let item = view.world.inventory.items.iter().find(|i| i.object_id == object_id);
+            let name = item.map_or_else(|| "Item".to_string(), |i| item_name(view.tables, i.item_id));
+            let count = item.filter(|i| i.count > 1).map(|i| format!(" {}", i.count)).unwrap_or_default();
+            (format!("{name}{count}"), Color32::from_rgb(180, 230, 180))
+        }
+        ShortcutKind::Action { id } => (action_name(id), Color32::from_rgb(200, 210, 255)),
+        ShortcutKind::Macro { id } => (format!("Macro {id}"), Color32::from_gray(200)),
+        ShortcutKind::Recipe { id } => (format!("Receita {id}"), Color32::from_gray(200)),
+        ShortcutKind::Other { .. } => ("?".into(), Color32::from_gray(160)),
+    }
+}
+
+fn action_name(id: i32) -> String {
+    match id {
+        0 => "Sentar".into(),
+        1 => "Andar/Correr".into(),
+        2 => "Atacar".into(),
+        3 => "Trocar".into(),
+        4 => "Próximo alvo".into(),
+        5 => "Pegar".into(),
+        6 => "Assistir".into(),
+        7 => "Convidar".into(),
+        8 => "Sair do grupo".into(),
+        10 => "Loja".into(),
+        12 => "Saudar".into(),
+        _ => format!("Ação {id}"),
+    }
+}
+
+/// Breaks a label into up to `lines` lines of about `width` characters, on spaces when it can.
+fn wrap_label(text: &str, width: usize, lines: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match out.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.chars().take(width).collect()),
+        }
+    }
+    if out.len() > lines {
+        out.truncate(lines);
+        if let Some(last) = out.last_mut() {
+            last.push('…');
+        }
+    }
+    out.join("\n")
+}
+
+fn format_time(seconds: i32) -> String {
+    if seconds >= 3600 { format!("{}h{:02}", seconds / 3600, seconds / 60 % 60) } else { format!("{}:{:02}", seconds / 60, seconds % 60) }
 }
 
 fn draw_bar(p: &egui::Painter, r: Rect, value: Option<(i32, i32)>, color: Color32, label: &str) {
@@ -613,11 +763,14 @@ pub enum Piece {
     Link { label: String, action: String },
 }
 
-/// A small reading of NPC dialog HTML: text, `<a action=...>` links and `<button action=...>`.
-pub fn parse_html(html: &str) -> Vec<Piece> {
+/// A small reading of NPC dialog HTML: text, `<a action=...>` links and buttons, both the older
+/// `<button value="..." action="...">` and the Classic `<Button action="...">label</Button>`.
+/// `&$123;` stands for client text 123 (`SysString`), which `sysstring` resolves.
+pub fn parse_html(html: &str, sysstring: &dyn Fn(u32) -> Option<String>) -> Vec<Piece> {
+    let html = expand_sysstrings(html, sysstring);
     let mut pieces = Vec::new();
     let mut text = String::new();
-    let mut rest = html;
+    let mut rest = html.as_str();
     let flush = |text: &mut String, pieces: &mut Vec<Piece>| {
         let cleaned: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         if !cleaned.is_empty() {
@@ -627,29 +780,85 @@ pub fn parse_html(html: &str) -> Vec<Piece> {
     };
     while let Some(start) = rest.find('<') {
         text.push_str(&rest[..start]);
+        if rest[start..].starts_with("<!--") {
+            let close = rest[start..].find("-->").map_or(rest.len(), |at| start + at + 3);
+            rest = &rest[close..];
+            continue;
+        }
         let Some(end) = rest[start..].find('>') else { break };
         let tag = &rest[start + 1..start + end];
         let lower = tag.to_ascii_lowercase();
+        let name = lower.split(|c: char| c.is_whitespace() || c == '/').find(|w| !w.is_empty()).unwrap_or("");
+        let closing = lower.starts_with('/');
         rest = &rest[start + end + 1..];
-        if lower.starts_with("br") || lower.starts_with("p") || lower.starts_with("/p") || lower.starts_with("tr") || lower.starts_with("/tr") {
-            text.push('\n');
-        } else if lower.starts_with("a ") {
-            let action = attribute(tag, "action").unwrap_or_default();
-            let close = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
-            let label = strip_tags(&rest[..close]);
-            rest = &rest[(close + 4).min(rest.len())..];
-            flush(&mut text, &mut pieces);
-            pieces.push(Piece::Link { label: entities(label.trim()), action });
-        } else if lower.starts_with("button") {
-            let action = attribute(tag, "action").unwrap_or_default();
-            let label = attribute(tag, "value").unwrap_or_else(|| "OK".into());
-            flush(&mut text, &mut pieces);
-            pieces.push(Piece::Link { label: entities(&label), action });
+        match (closing, name) {
+            (_, "br" | "br1" | "p" | "tr" | "center" | "table") => text.push('\n'),
+            (false, "td") => text.push(' '),
+            (false, "a") => {
+                let action = attribute(tag, "action").unwrap_or_default();
+                let close = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
+                let label = strip_tags(&rest[..close]);
+                rest = &rest[(close + 4).min(rest.len())..];
+                flush(&mut text, &mut pieces);
+                if !action.is_empty() {
+                    pieces.push(Piece::Link { label: entities(label.trim()), action });
+                } else {
+                    text.push_str(&label);
+                }
+            }
+            (false, "button") => {
+                let action = attribute(tag, "action").unwrap_or_default();
+                let self_closing = lower.trim_end().ends_with('/');
+                let inner = if self_closing {
+                    None
+                } else {
+                    let lower_rest = rest.to_ascii_lowercase();
+                    // A Classic button wraps its label; an older one has none and no closing tag.
+                    match (lower_rest.find("</button>"), lower_rest.find("<button")) {
+                        (Some(close), next) if next.is_none_or(|n| close < n) => {
+                            let label = strip_tags(&rest[..close]);
+                            rest = &rest[close + "</button>".len()..];
+                            Some(label)
+                        }
+                        _ => None,
+                    }
+                };
+                let label = inner
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .or_else(|| attribute(tag, "value"))
+                    .unwrap_or_else(|| "OK".into());
+                flush(&mut text, &mut pieces);
+                pieces.push(Piece::Link { label: entities(&label), action });
+            }
+            _ => {}
         }
     }
     text.push_str(rest);
     flush(&mut text, &mut pieces);
     pieces
+}
+
+fn expand_sysstrings(html: &str, sysstring: &dyn Fn(u32) -> Option<String>) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("&$") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let digits = after.chars().take_while(char::is_ascii_digit).count();
+        match (after[digits..].starts_with(';'), after[..digits].parse::<u32>()) {
+            (true, Ok(id)) if digits > 0 => {
+                out.push_str(&sysstring(id).unwrap_or_default());
+                rest = &after[digits + 1..];
+            }
+            _ => {
+                out.push_str("&$");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn strip_tags(text: &str) -> String {
@@ -709,9 +918,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classic_gatekeeper_buttons_keep_their_labels() {
+        let html = r#"<html><body>Gatekeeper Clarissa:<br>
+Would you like to go somewhere?<br>
+<Button ALIGN=LEFT ICON="TELEPORT" action="bypass -h npc_7_showTeleportList">Teleport</Button>
+<Button ALIGN=LEFT ICON="NORMAL" action="bypass -h Link default/BlessingOfProtection.htm"><font color="LEVEL">Ask for a Blessing of Protection</font></Button>
+<Button ALIGN=LEFT ICON="QUEST" action="bypass Script">Quest</Button>
+&$556;<!-- note -->
+</body></html>"#;
+        let pieces = parse_html(html, &|id| (id == 556).then(|| "Where to?".to_string()));
+        assert_eq!(pieces[0], Piece::Text("Gatekeeper Clarissa:\nWould you like to go somewhere?".into()));
+        assert_eq!(pieces[1], Piece::Link { label: "Teleport".into(), action: "bypass -h npc_7_showTeleportList".into() });
+        assert_eq!(pieces[2], Piece::Link { label: "Ask for a Blessing of Protection".into(), action: "bypass -h Link default/BlessingOfProtection.htm".into() });
+        assert_eq!(pieces[3], Piece::Link { label: "Quest".into(), action: "bypass Script".into() });
+        assert_eq!(pieces[4], Piece::Text("Where to?".into()));
+        assert_eq!(pieces.len(), 5);
+    }
+
+    #[test]
     fn npc_html_becomes_text_and_links() {
         let html = "<html><body>Gatekeeper:<br>Where to?<br><a action=\"bypass -h npc_123_Chat 1\">Teleport</a><br><button value=\"Shop\" action=\"bypass -h npc_123_Buy\" width=80></body></html>";
-        let pieces = parse_html(html);
+        let pieces = parse_html(html, &|_| None);
         assert_eq!(pieces[0], Piece::Text("Gatekeeper:\nWhere to?".into()));
         assert_eq!(pieces[1], Piece::Link { label: "Teleport".into(), action: "bypass -h npc_123_Chat 1".into() });
         assert_eq!(pieces[2], Piece::Link { label: "Shop".into(), action: "bypass -h npc_123_Buy".into() });

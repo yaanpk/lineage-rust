@@ -104,7 +104,12 @@ impl PartMaterials {
         texture_indices: &[i32],
     ) -> Result<Option<&str>, MaterialBindingError> {
         let slot = *material_slots.get(section).ok_or(MaterialBindingError::MissingSection(section))?;
-        let index = *texture_indices.get(usize::from(slot)).ok_or(MaterialBindingError::MissingMaterial(slot))?;
+        // Some Classic hair meshes point their only section at material 6 or 7 while carrying a
+        // single material; that one is the hair's.
+        let index = *texture_indices
+            .get(usize::from(slot))
+            .or_else(|| (l2_dat::classic_protocol().is_some() && texture_indices.len() == 1).then(|| &texture_indices[0]))
+            .ok_or(MaterialBindingError::MissingMaterial(slot))?;
         let pawn_slot = i32::from(self.slot);
         let extra = self.extra;
         let selected = match self.placement {

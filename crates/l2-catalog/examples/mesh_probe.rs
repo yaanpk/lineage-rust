@@ -7,7 +7,7 @@ fn main() {
         println!("{path}: pacote {:?}", catalog.package_status(package));
         match catalog.try_skeletal_mesh(path) {
             Ok(mesh) => {
-                println!("  ok: {} materiais, animação {:?}", mesh.materials.len(), mesh.animation);
+                println!("  ok: {} materiais, slots {:?}, tex idx {:?}, {} textures, hair_kind {}, seções {}", mesh.mesh.materials.len(), mesh.mesh.section_material_slots, mesh.mesh.material_texture_indices, mesh.mesh.textures.len(), mesh.mesh.hair_kind, mesh.mesh.sections.len());
                 if let Some(anim) = mesh.animation.as_deref() {
                     match catalog.mesh_animation(anim) {
                         Some(a) => println!("  animação ok: {} sequências: {:?}", a.sequences.len(), a.sequences.iter().map(|s| s.name.as_str()).take(60).collect::<Vec<_>>()),

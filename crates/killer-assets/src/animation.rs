@@ -15,9 +15,29 @@ pub type LocalPose = Vec<(Quat, Vec3)>;
 
 pub fn sequence_index(anim: &MeshAnimation, name: &str) -> Option<usize> {
     anim.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(name)).or_else(|| {
-        // The Classic NPC fallback names hand animations (`wait_Hand`); monsters call them `wait`.
-        let bare = name.len().checked_sub(5).filter(|&cut| name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case("_hand")).map(|cut| &name[..cut])?;
-        anim.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(bare))
+        if l2_dat::classic_protocol().is_none() {
+            return None;
+        }
+        // Classic clients ship no animation tables, so the names asked for are guesses
+        // (`wait_Hand`, `run_Hand_MDwarf`); fall back on the sequence that shares their verb.
+        let lower = name.to_ascii_lowercase();
+        let verb = lower.split('_').next().filter(|v| !v.is_empty())?;
+        let names: Vec<String> = anim.sequences.iter().map(|s| s.name.to_ascii_lowercase()).collect();
+        let rank = |candidate: &str| -> Option<u8> {
+            if candidate == verb {
+                Some(0)
+            } else if let Some(rest) = candidate.strip_prefix(verb) {
+                let hand = candidate.contains("hand");
+                match rest.chars().next() {
+                    Some('_') => Some(if hand { 1 } else { 2 }),
+                    Some(c) if c.is_ascii_digit() => Some(3),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        names.iter().enumerate().filter_map(|(index, candidate)| rank(candidate).map(|r| (r, index))).min().map(|(_, index)| index)
     })
 }
 

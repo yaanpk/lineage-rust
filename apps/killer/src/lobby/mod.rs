@@ -290,6 +290,7 @@ pub fn load_lobby(
         }
     };
     let book = SceneBook::from_level(&loaded.level);
+    let logongrp = if l2_dat::classic_protocol().is_some() { classic_logongrp(&book).unwrap_or(logongrp) } else { logongrp };
     let (scene, bank, fresh) = match cached {
         Some(cached) => {
             let (mut scene, mut bank) = cached.into_bank();
@@ -412,6 +413,28 @@ pub fn lobby_entity(object_id: i32, look: PawnLook, spot: Spot) -> Entity {
     entity.run_speed = LOBBY_RUN_SPEED;
     entity.running = false;
     entity
+}
+
+/// Classic clients ship an empty `Logongrp`: their selection shows one character, in front of
+/// the `Default_Warp` camera of `Lobby01`. Every spot is that one.
+pub fn classic_logongrp(book: &SceneBook) -> Option<Logongrp> {
+    const DISTANCE: f32 = 200.0;
+    let camera = book.warp_placement("Default_Warp")?;
+    let yaw = camera.rotation[1] as f32 / crate::camera::UE_UNITS_PER_TURN * std::f32::consts::TAU;
+    let [x, y, z] = camera.location;
+    let facing = (camera.rotation[1] as f32 + crate::camera::UE_UNITS_PER_TURN / 2.0).rem_euclid(crate::camera::UE_UNITS_PER_TURN);
+    let spot = Spot { x: x + yaw.cos() * DISTANCE, y: y + yaw.sin() * DISTANCE, z, yaw: facing };
+    Some(Logongrp { slots: [spot; l2_dat::logongrp::SELECT_SLOTS], center: spot, stage: [Spot::default(); l2_dat::logongrp::STAGE_SLOTS] })
+}
+
+/// The Classic selection camera: the race's own scene when the lobby has one.
+fn classic_select_tag(book: &SceneBook, race: Option<i32>) -> &'static str {
+    let race_tag = match race {
+        Some(3) => "Orc_Warp",
+        Some(4) => "Dwarf_Warp",
+        _ => "Default_Warp",
+    };
+    if book.warp_placement(race_tag).is_some() { race_tag } else { "Default_Warp" }
 }
 
 pub fn select_entity(slot: usize, entry: &CharSelectEntry, spot: Spot) -> Entity {
@@ -601,7 +624,12 @@ impl Lobby {
             LobbyScreen::Characters => killer_world::lobby_camera::STATE_CHAR_SELECT,
             LobbyScreen::Create => killer_world::lobby_camera::STATE_CHAR_CREATE,
         };
-        self.camera = killer_world::lobby_camera::move_camera_by_state(state).and_then(|tag| view.book.play(tag, false));
+        let classic = l2_dat::classic_protocol().is_some();
+        self.camera = match (classic, screen) {
+            (true, LobbyScreen::Characters) => view.book.play(classic_select_tag(&view.book, self.characters.first().map(|c| c.race)), false),
+            (true, LobbyScreen::Login | LobbyScreen::Servers) => view.book.play("LOGON_WARP", false),
+            _ => killer_world::lobby_camera::move_camera_by_state(state).and_then(|tag| view.book.play(tag, false)),
+        };
         self.world = World::default();
         self.turns.clear();
         self.lobby_waits.clear();
@@ -629,6 +657,16 @@ impl Lobby {
 
     fn place_characters(&mut self) {
         let Some(view) = &self.view else { return };
+        if l2_dat::classic_protocol().is_some() {
+            // One character at a time, the selected one or the first.
+            let slot = self.selected.unwrap_or(0);
+            if let Some(entry) = self.characters.get(slot) {
+                let mut entity = select_entity(slot, entry, view.logongrp.center);
+                view.ground.place(&mut entity);
+                self.world.entities.insert(entity.object_id, entity);
+            }
+            return;
+        }
         for (slot, entry) in self.characters.iter().enumerate().take(view.logongrp.slots.len()) {
             let mut entity = select_entity(slot, entry, view.logongrp.slots[slot]);
             view.ground.place(&mut entity);
@@ -671,6 +709,14 @@ impl Lobby {
         if self.characters.get(slot).is_some_and(|entry| lobby_pose(entry.delete_days) == LobbyPose::Dead) {
             return;
         }
+        if l2_dat::classic_protocol().is_some() {
+            let tag = classic_select_tag(&view.book, self.characters.get(slot).map(|c| c.race));
+            self.camera = view.book.play(tag, false);
+            self.selected = Some(slot);
+            self.world.entities.clear();
+            self.place_characters();
+            return;
+        }
         if let Some(previous) = self.selected.take()
             && let Some(entity) = self.world.entities.get_mut(&(SELECT_FIRST_ID + previous as i32))
         {
@@ -684,6 +730,9 @@ impl Lobby {
 
     pub fn deselect(&mut self) {
         let Some(view) = &self.view else { return };
+        if l2_dat::classic_protocol().is_some() {
+            return;
+        }
         if let Some(previous) = self.selected.take()
             && let Some(entity) = self.world.entities.get_mut(&(SELECT_FIRST_ID + previous as i32))
         {

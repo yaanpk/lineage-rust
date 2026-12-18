@@ -65,6 +65,21 @@ pub fn as_high_five_key_packet(body: &[u8]) -> Option<Vec<u8>> {
 
 /// `EnterWorld` (0x11): 5×4 tracert bytes, 4 ints, 64 bytes, 1 int. The server reads all of
 /// it, so an opcode-only packet underflows there.
+/// `RequestShortcutReg` of L2JMobius Classic: d(type) d(slot + page * 12) c(auto use) d(id)
+/// h(level) h(sub level) d(character type).
+pub fn request_shortcut_reg(kind: i32, slot: i32, id: i32, level: i32, character_type: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.write_c(0x3d);
+    w.write_d(kind);
+    w.write_d(slot);
+    w.write_c(0);
+    w.write_d(id);
+    w.write_h(level.clamp(0, i32::from(u16::MAX)) as u16);
+    w.write_h(0);
+    w.write_d(character_type);
+    w.into_bytes()
+}
+
 pub fn enter_world() -> Vec<u8> {
     let mut w = Writer::new();
     w.write_c(OP_ENTER_WORLD);

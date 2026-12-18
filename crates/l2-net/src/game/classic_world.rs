@@ -818,6 +818,83 @@ pub fn read_delete_object(body: &[u8]) -> Result<DeleteObject> {
     Ok(DeleteObject { object_id })
 }
 
+pub const OP_SHORT_CUT_REGISTER: u8 = 0x44;
+pub const OP_SHORT_CUT_INIT: u8 = 0x45;
+
+/// One Classic shortcut: d(type) d(slot + page * 12) c(auto use) d(id), then by type: item d(owner)
+/// d(reuse group) d d and, in `ShortcutInit`, three more ints; skill h(level) h(sub level) d(reuse
+/// group) c d(owner); the rest d(owner).
+fn read_classic_shortcut(r: &mut Reader, in_init: bool) -> Result<super::packets::Shortcut> {
+    use super::packets::{Shortcut, ShortcutKind};
+    let kind = r.read_d()?;
+    let slot = r.read_d()?;
+    let _auto_use = r.read_c()?;
+    let id = r.read_d()?;
+    let (kind, character_type) = match kind {
+        1 => {
+            let owner = r.read_d()?;
+            for _ in 0..if in_init { 6 } else { 3 } {
+                r.read_d()?;
+            }
+            (ShortcutKind::Item { object_id: id }, owner)
+        }
+        2 => {
+            let level = i32::from(r.read_h()?);
+            let _sub_level = r.read_h()?;
+            let _reuse_group = r.read_d()?;
+            let _ = r.read_c()?;
+            let owner = r.read_d()?;
+            (ShortcutKind::Skill { skill_id: id, level }, owner)
+        }
+        3 => (ShortcutKind::Action { id }, r.read_d()?),
+        4 => (ShortcutKind::Macro { id }, r.read_d()?),
+        5 => (ShortcutKind::Recipe { id }, r.read_d()?),
+        other => (ShortcutKind::Other { kind: other }, r.read_d()?),
+    };
+    Ok(Shortcut { slot, kind, character_type })
+}
+
+pub fn read_short_cut_init(body: &[u8]) -> Result<super::packets::ShortCutInit> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let declared = r.read_d()?;
+    if declared < 0 || declared as usize > r.remaining() / 17 {
+        return Err(WireError::TooLong);
+    }
+    let mut shortcuts = Vec::with_capacity(declared as usize);
+    for _ in 0..declared {
+        shortcuts.push(read_classic_shortcut(&mut r, true)?);
+    }
+    Ok(super::packets::ShortCutInit { shortcuts })
+}
+
+pub fn read_short_cut_register(body: &[u8]) -> Result<super::packets::Shortcut> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    read_classic_shortcut(&mut r, false)
+}
+
+pub const OP_ABNORMAL_STATUS_UPDATE: u8 = 0x85;
+
+/// `AbnormalStatusUpdate` of L2JMobius Classic: h(count), then per effect d(skill) h(level)
+/// d(abnormal type) and the seconds left as an optional int (h, or h(32767) then d; -1 for
+/// auras and toggles).
+pub fn read_abnormal_status_update(body: &[u8]) -> Result<super::packets::MagicEffectIcons> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let count = r.read_h()?;
+    let mut effects = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let skill_id = r.read_d()?;
+        let level = r.read_h()?;
+        let _abnormal_type = r.read_d()?;
+        let short = r.read_h()? as i16;
+        let duration = if short == i16::MAX { r.read_d()? } else { i32::from(short) };
+        effects.push(super::packets::Buff { skill_id, level, duration });
+    }
+    Ok(super::packets::MagicEffectIcons { effects })
+}
+
 pub const OP_SKILL_LIST: u8 = 0x5f;
 pub const OP_MY_TARGET_SELECTED: u8 = 0xb9;
 
@@ -908,6 +985,63 @@ fn blank_head(object_id: i32) -> UserInfoHead {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn classic_abnormal_status() {
+        let mut b = vec![OP_ABNORMAL_STATUS_UPDATE];
+        b.extend(3u16.to_le_bytes());
+        for (id, level, time) in [(1040i32, 3u16, 1180i32), (1068, 2, 40000), (312, 1, -1)] {
+            b.extend(id.to_le_bytes());
+            b.extend(level.to_le_bytes());
+            b.extend(0i32.to_le_bytes());
+            if time >= 32767 {
+                b.extend(32767u16.to_le_bytes());
+                b.extend(time.to_le_bytes());
+            } else {
+                b.extend((time as i16).to_le_bytes());
+            }
+        }
+        let icons = read_abnormal_status_update(&b).unwrap();
+        let got: Vec<_> = icons.effects.iter().map(|e| (e.skill_id, e.level, e.duration)).collect();
+        assert_eq!(got, vec![(1040, 3, 1180), (1068, 2, 40000), (312, 1, -1)]);
+    }
+
+    #[test]
+    fn classic_shortcuts_of_every_kind() {
+        use crate::game::packets::ShortcutKind;
+        let mut b = vec![OP_SHORT_CUT_INIT];
+        b.extend(3i32.to_le_bytes());
+        // a skill on page 1, slot 2
+        b.extend(2i32.to_le_bytes());
+        b.extend(14i32.to_le_bytes());
+        b.push(0);
+        b.extend(1177i32.to_le_bytes());
+        b.extend(5u16.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend(0i32.to_le_bytes());
+        b.push(0);
+        b.extend(1i32.to_le_bytes());
+        // an item
+        b.extend(1i32.to_le_bytes());
+        b.extend(0i32.to_le_bytes());
+        b.push(0);
+        b.extend(0x1000_0001i32.to_le_bytes());
+        for value in [1i32, 0, 0, 0, 0, 0, 0] {
+            b.extend(value.to_le_bytes());
+        }
+        // an action
+        b.extend(3i32.to_le_bytes());
+        b.extend(1i32.to_le_bytes());
+        b.push(0);
+        b.extend(2i32.to_le_bytes());
+        b.extend(1i32.to_le_bytes());
+        let init = read_short_cut_init(&b).unwrap();
+        assert_eq!(init.shortcuts.len(), 3);
+        assert_eq!(init.shortcuts[0].kind, ShortcutKind::Skill { skill_id: 1177, level: 5 });
+        assert_eq!((init.shortcuts[0].page(), init.shortcuts[0].slot_in_page()), (1, 2));
+        assert_eq!(init.shortcuts[1].kind, ShortcutKind::Item { object_id: 0x1000_0001 });
+        assert_eq!(init.shortcuts[2].kind, ShortcutKind::Action { id: 2 });
+    }
+
     #[test]
     fn npc_info_as_the_server_sent_it() {
         // The first 45 bytes are a real Giran NPC from the phone's log; the rest follows its mask.
