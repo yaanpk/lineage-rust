@@ -251,6 +251,9 @@ impl Client {
             catalog.register_package("Engine", &path);
         }
         let chronicle = l2_dat::Chronicle::forced().unwrap_or_else(|| detect_chronicle(root));
+        if l2_dat::classic_protocol().is_some() {
+            catalog.prefer_classic_maps();
+        }
         Ok(Self { root: root.to_path_buf(), catalog, script_packages: HashMap::new(), chronicle, base })
     }
 

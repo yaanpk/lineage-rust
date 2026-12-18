@@ -200,6 +200,20 @@ impl Catalog {
         Self { files: scan(client_root), ..Self::default() }
     }
 
+    /// Classic clients keep two maps per tile (`22_22.unr` and `22_22_Classic.unr`); the game
+    /// loads the Classic one, so its objects (`22_22.Brush251`) must resolve inside that file.
+    pub fn prefer_classic_maps(&mut self) {
+        let classic: Vec<(String, PathBuf)> = self
+            .files
+            .iter()
+            .filter(|(key, path)| key.ends_with("_classic") && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("unr")))
+            .map(|(key, path)| (key.trim_end_matches("_classic").to_string(), path.clone()))
+            .collect();
+        for (base, path) in classic {
+            self.files.insert(base, path);
+        }
+    }
+
     /// Like `open`, with a second client whose packages answer when the first has no such package or object.
     pub fn open_with_fallback(client_root: &Path, base_root: &Path) -> Self {
         Self { files: scan(client_root), fallback: scan(base_root), ..Self::default() }

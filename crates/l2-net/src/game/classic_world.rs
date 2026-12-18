@@ -328,8 +328,9 @@ pub fn read_npc_info(body: &[u8], previous: Option<&NpcInfo>) -> Result<Option<(
     if has(b::TITLE) {
         npc.title = init.read_s()?;
     }
+    // Unlike UserInfo's blocks, this size leaves out its own two bytes.
     let block_size = usize::from(r.read_h()?);
-    let mut m = Reader::new(r.read_b(block_size.saturating_sub(2))?);
+    let mut m = Reader::new(r.read_b(block_size)?);
     let mut vitals = NpcVitals::default();
     if has(b::ID) {
         npc.npc_id = m.read_d()?.wrapping_sub(super::packets::NPC_TYPE_OFFSET);
@@ -907,6 +908,32 @@ fn blank_head(object_id: i32) -> UserInfoHead {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn npc_info_as_the_server_sent_it() {
+        // The first 45 bytes are a real Giran NPC from the phone's log; the rest follows its mask.
+        let mut body: Vec<u8> = vec![
+            0x0c, 0x7e, 0x39, 0x00, 0x10, 0x00, 0x25, 0x00, 0xed, 0xbc, 0x1c, 0xf0, 0x04, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x3b, 0x00, 0xc0, 0xb7, 0x0f, 0x00, 0xc4, 0x45, 0x01, 0x00, 0xc0, 0x41, 0x02, 0x00, 0xb8,
+            0xf2, 0xff, 0xff, 0x00, 0x40, 0x00, 0x00,
+        ];
+        for value in [253i32, 333] {
+            body.extend(value.to_le_bytes());
+        }
+        body.extend(1.0f32.to_le_bytes());
+        body.extend(1.0f32.to_le_bytes());
+        body.extend([0u8, 1u8]);
+        body.extend(0i32.to_le_bytes());
+        for value in [2444i32, 1192, 2444, 1192] {
+            body.extend(value.to_le_bytes());
+        }
+        body.push(0);
+        assert_eq!(body.len(), 84);
+        let (npc, vitals) = read_npc_info(&body, None).unwrap().unwrap();
+        assert_eq!((npc.object_id, npc.npc_id, npc.x, npc.y, npc.z), (0x1000_397e, 30080, 83396, 147904, -3400));
+        assert!(npc.running);
+        assert_eq!((vitals.hp, vitals.max_hp), (Some(2444), Some(2444)));
+    }
+
+    #[test]
     fn classic_skill_list_and_target() {
         let mut b = vec![OP_SKILL_LIST];
         b.extend(2i32.to_le_bytes());
@@ -1174,7 +1201,7 @@ mod tests {
         w.write_b(&mask);
         w.write_c(init.len() as u8);
         w.write_b(&init);
-        w.write_h(main.len() as u16 + 2);
+        w.write_h(main.len() as u16);
         w.write_b(&main);
         w.into_bytes()
     }
