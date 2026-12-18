@@ -9,6 +9,7 @@ mod ground;
 mod ignored;
 mod joystick;
 mod mobile_hud;
+mod npc_html;
 mod interlude_script;
 mod touch_hud;
 mod ui_interlude;

@@ -35,6 +35,7 @@ enum Panel {
 pub struct MobileHud {
     panel: Panel,
     page: i32,
+    dialog: crate::npc_html::DialogState,
     radar_range: f32,
     chat_open: bool,
     chat_text: String,
@@ -49,6 +50,7 @@ impl Default for MobileHud {
         MobileHud {
             panel: Panel::None,
             page: 0,
+            dialog: Default::default(),
             radar_range: 2500.0,
             chat_open: false,
             chat_text: String::new(),
@@ -529,38 +531,49 @@ impl MobileHud {
         }
     }
 
+    /// The NPC dialog, on the left like the PC client's: a tall dark window with a gold frame.
     fn html_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(html) = view.world.npc_html.as_ref() else { return };
         let title = view.world.entity(html.npc_object_id).map(|e| entity_name(e, view.tables)).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into());
-        let mut open = true;
         let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
-        let pieces = parse_html(&html.html, &sysstring);
-        egui::Window::new(title)
-            .id(egui::Id::new("m_html"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(vec2((screen.width() * 0.5).clamp(260.0, 460.0), (screen.height() - 90.0).max(160.0)))
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        let nodes = self.dialog.nodes(&html.html, &sysstring).to_vec();
+        let width = (screen.width() * 0.46).clamp(300.0, 500.0);
+        let height = screen.height() - 16.0;
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgba_premultiplied(18, 14, 10, 236))
+            .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(10));
+        let mut close = false;
+        let mut clicked = None;
+        egui::Area::new(egui::Id::new("m_html"))
+            .fixed_pos(pos2(screen.left() + 8.0, screen.top() + 8.0))
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for piece in &pieces {
-                        match piece {
-                            Piece::Text(text) => {
-                                ui.label(egui::RichText::new(text).size(13.0));
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.set_height(height - 20.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&title).size(16.0).color(GOLD).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let x = egui::Button::new(egui::RichText::new("X").size(15.0).color(Color32::WHITE)).fill(Color32::from_rgb(110, 35, 30)).min_size(vec2(34.0, 30.0));
+                            if ui.add(x).clicked() {
+                                close = true;
                             }
-                            Piece::Link { label, action } => {
-                                if ui.add_sized([ui.available_width(), 32.0], egui::Button::new(egui::RichText::new(label).size(13.0).color(GOLD))).clicked() {
-                                    if let Some(command) = html_action(action) {
-                                        self.pending.push(HudOut::Net(command));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        });
+                    });
+                    ui.add(egui::Separator::default().spacing(6.0));
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        clicked = crate::npc_html::show(ui, &nodes, &mut self.dialog.fields);
+                    });
                 });
             });
-        if !open {
+        if let Some(action) = clicked
+            && let Some(command) = crate::npc_html::action(&action, &self.dialog.fields)
+        {
+            self.pending.push(HudOut::Net(command));
+        }
+        if close {
             self.pending.push(HudOut::CloseHtml);
         }
     }
@@ -755,196 +768,6 @@ pub fn next_target(world: &World) -> Option<i32> {
     let current = world.target;
     nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead && Some(e.object_id) != current)
         .or_else(|| nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Piece {
-    Text(String),
-    Link { label: String, action: String },
-}
-
-/// A small reading of NPC dialog HTML: text, `<a action=...>` links and buttons, both the older
-/// `<button value="..." action="...">` and the Classic `<Button action="...">label</Button>`.
-/// `&$123;` stands for client text 123 (`SysString`), which `sysstring` resolves.
-pub fn parse_html(html: &str, sysstring: &dyn Fn(u32) -> Option<String>) -> Vec<Piece> {
-    let html = expand_sysstrings(html, sysstring);
-    let mut pieces = Vec::new();
-    let mut text = String::new();
-    let mut rest = html.as_str();
-    let flush = |text: &mut String, pieces: &mut Vec<Piece>| {
-        let cleaned: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        if !cleaned.is_empty() {
-            pieces.push(Piece::Text(entities(&cleaned.join("\n"))));
-        }
-        text.clear();
-    };
-    while let Some(start) = rest.find('<') {
-        text.push_str(&rest[..start]);
-        if rest[start..].starts_with("<!--") {
-            let close = rest[start..].find("-->").map_or(rest.len(), |at| start + at + 3);
-            rest = &rest[close..];
-            continue;
-        }
-        let Some(end) = rest[start..].find('>') else { break };
-        let tag = &rest[start + 1..start + end];
-        let lower = tag.to_ascii_lowercase();
-        let name = lower.split(|c: char| c.is_whitespace() || c == '/').find(|w| !w.is_empty()).unwrap_or("");
-        let closing = lower.starts_with('/');
-        rest = &rest[start + end + 1..];
-        match (closing, name) {
-            (_, "br" | "br1" | "p" | "tr" | "center" | "table") => text.push('\n'),
-            (false, "td") => text.push(' '),
-            (false, "a") => {
-                let action = attribute(tag, "action").unwrap_or_default();
-                let close = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
-                let label = strip_tags(&rest[..close]);
-                rest = &rest[(close + 4).min(rest.len())..];
-                flush(&mut text, &mut pieces);
-                if !action.is_empty() {
-                    pieces.push(Piece::Link { label: entities(label.trim()), action });
-                } else {
-                    text.push_str(&label);
-                }
-            }
-            (false, "button") => {
-                let action = attribute(tag, "action").unwrap_or_default();
-                let self_closing = lower.trim_end().ends_with('/');
-                let inner = if self_closing {
-                    None
-                } else {
-                    let lower_rest = rest.to_ascii_lowercase();
-                    // A Classic button wraps its label; an older one has none and no closing tag.
-                    match (lower_rest.find("</button>"), lower_rest.find("<button")) {
-                        (Some(close), next) if next.is_none_or(|n| close < n) => {
-                            let label = strip_tags(&rest[..close]);
-                            rest = &rest[close + "</button>".len()..];
-                            Some(label)
-                        }
-                        _ => None,
-                    }
-                };
-                let label = inner
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .or_else(|| attribute(tag, "value"))
-                    .unwrap_or_else(|| "OK".into());
-                flush(&mut text, &mut pieces);
-                pieces.push(Piece::Link { label: entities(&label), action });
-            }
-            _ => {}
-        }
-    }
-    text.push_str(rest);
-    flush(&mut text, &mut pieces);
-    pieces
-}
-
-fn expand_sysstrings(html: &str, sysstring: &dyn Fn(u32) -> Option<String>) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(at) = rest.find("&$") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let digits = after.chars().take_while(char::is_ascii_digit).count();
-        match (after[digits..].starts_with(';'), after[..digits].parse::<u32>()) {
-            (true, Ok(id)) if digits > 0 => {
-                out.push_str(&sysstring(id).unwrap_or_default());
-                rest = &after[digits + 1..];
-            }
-            _ => {
-                out.push_str("&$");
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_tags(text: &str) -> String {
-    let mut out = String::new();
-    let mut inside = false;
-    for c in text.chars() {
-        match c {
-            '<' => inside = true,
-            '>' => inside = false,
-            _ if !inside => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn entities(text: &str) -> String {
-    text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
-}
-
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(found) = lower[from..].find(name) {
-        let at = from + found + name.len();
-        let after = lower[at..].trim_start();
-        if let Some(value) = after.strip_prefix('=') {
-            let offset = tag.len() - value.len();
-            let value = tag[offset..].trim_start();
-            return Some(match value.chars().next() {
-                Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or("").to_string(),
-                _ => value.split_whitespace().next().unwrap_or("").to_string(),
-            });
-        }
-        from = at;
-    }
-    None
-}
-
-/// `bypass -h X` and `bypass X` go to the server as `X`; `link X` asks for the page `X`.
-pub fn html_action(action: &str) -> Option<NetCommand> {
-    let action = action.trim();
-    if let Some(rest) = action.strip_prefix("bypass") {
-        let rest = rest.trim_start();
-        let rest = rest.strip_prefix("-h").map(str::trim_start).unwrap_or(rest);
-        return (!rest.is_empty()).then(|| NetCommand::Bypass { command: rest.to_string() });
-    }
-    if let Some(rest) = action.strip_prefix("link") {
-        let rest = rest.trim();
-        return (!rest.is_empty()).then(|| NetCommand::LinkHtml { link: rest.to_string() });
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classic_gatekeeper_buttons_keep_their_labels() {
-        let html = r#"<html><body>Gatekeeper Clarissa:<br>
-Would you like to go somewhere?<br>
-<Button ALIGN=LEFT ICON="TELEPORT" action="bypass -h npc_7_showTeleportList">Teleport</Button>
-<Button ALIGN=LEFT ICON="NORMAL" action="bypass -h Link default/BlessingOfProtection.htm"><font color="LEVEL">Ask for a Blessing of Protection</font></Button>
-<Button ALIGN=LEFT ICON="QUEST" action="bypass Script">Quest</Button>
-&$556;<!-- note -->
-</body></html>"#;
-        let pieces = parse_html(html, &|id| (id == 556).then(|| "Where to?".to_string()));
-        assert_eq!(pieces[0], Piece::Text("Gatekeeper Clarissa:\nWould you like to go somewhere?".into()));
-        assert_eq!(pieces[1], Piece::Link { label: "Teleport".into(), action: "bypass -h npc_7_showTeleportList".into() });
-        assert_eq!(pieces[2], Piece::Link { label: "Ask for a Blessing of Protection".into(), action: "bypass -h Link default/BlessingOfProtection.htm".into() });
-        assert_eq!(pieces[3], Piece::Link { label: "Quest".into(), action: "bypass Script".into() });
-        assert_eq!(pieces[4], Piece::Text("Where to?".into()));
-        assert_eq!(pieces.len(), 5);
-    }
-
-    #[test]
-    fn npc_html_becomes_text_and_links() {
-        let html = "<html><body>Gatekeeper:<br>Where to?<br><a action=\"bypass -h npc_123_Chat 1\">Teleport</a><br><button value=\"Shop\" action=\"bypass -h npc_123_Buy\" width=80></body></html>";
-        let pieces = parse_html(html, &|_| None);
-        assert_eq!(pieces[0], Piece::Text("Gatekeeper:\nWhere to?".into()));
-        assert_eq!(pieces[1], Piece::Link { label: "Teleport".into(), action: "bypass -h npc_123_Chat 1".into() });
-        assert_eq!(pieces[2], Piece::Link { label: "Shop".into(), action: "bypass -h npc_123_Buy".into() });
-        assert_eq!(html_action("bypass -h npc_123_Chat 1"), Some(NetCommand::Bypass { command: "npc_123_Chat 1".into() }));
-        assert_eq!(html_action("link html/x.htm"), Some(NetCommand::LinkHtml { link: "html/x.htm".into() }));
-    }
 }
 
 #[cfg(test)]
