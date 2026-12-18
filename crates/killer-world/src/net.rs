@@ -389,6 +389,9 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         NetCommand::RequestMagicSkillList { first, second, third } => {
             Some(hw::request_magic_skill_list(*first, *second, *third))
         }
+        NetCommand::AcquireSkill { skill_id, level, mode } if l2_dat::classic_protocol().is_some() => {
+            Some(l2_net::game::classic_world::request_acquire_skill(*skill_id, *level, *mode))
+        }
         NetCommand::AcquireSkill { skill_id, level, mode } => Some(hw::request_acquire_skill(*skill_id, *level, *mode)),
         NetCommand::AcquireSkillInfo { skill_id, level, mode } => {
             Some(hw::request_acquire_skill_info(*skill_id, *level, *mode))

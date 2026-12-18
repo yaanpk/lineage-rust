@@ -1581,6 +1581,12 @@ mod preview {
             item(108, 1869, 45, 5, false, 0),
             item(109, 112, 1, 2, false, 0),
         ];
+        world.windows.learnable = Some(l2_net::game::packets::AcquireSkillList {
+            mode: 0,
+            skills: [(1011, 6, 20), (1012, 1, 20), (1015, 2, 25), (1040, 2, 25), (1078, 1, 30)]
+                .map(|(id, next_level, requirements)| l2_net::game::packets::LearnableSkill { id, next_level, max_level: next_level, sp_cost: 4300, requirements })
+                .to_vec(),
+        });
         world.stats.load = 3120;
         world.stats.max_load = 69000;
         world.skills.extend([(16, 9), (56, 12), (99, 2), (130, 1), (1001, 3), (1011, 5)].map(|(id, level)| SkillEntry { id, level, passive: false }));
@@ -1681,6 +1687,11 @@ mod preview {
             Ok("inventory") => {
                 hud.panel = Panel::Inventory;
                 hud.picked = Some(Picked::Item(101));
+            }
+            Ok("learn") => {
+                hud.panel = Panel::Skills;
+                hud.skill_tab = 2;
+                hud.picked = Some(Picked::Learn(1011));
             }
             Ok("actions") => hud.panel = Panel::Actions,
             Ok("menu") => hud.panel = Panel::Menu,

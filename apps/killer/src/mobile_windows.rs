@@ -14,6 +14,8 @@ pub(super) enum Picked {
     Item(i32),
     Skill(i32),
     Action(i32),
+    /// A skill of the "Aprender" tab.
+    Learn(i32),
 }
 
 /// A tab row in the PC client's look: dark tabs, the open one lit and gold.
@@ -246,42 +248,69 @@ impl MobileHud {
         }
     }
 
-    /// Alt+K: active and passive skills as slots; the bar uses one or puts it on the wheel.
+    /// Alt+K: active and passive skills as slots, and the skills the class can learn now
+    /// (the list the server pushes); the bar uses one, puts it on the wheel or learns it.
     pub(super) fn skills_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut tab = self.skill_tab;
-        let skills: Vec<l2_net::game::packets::SkillEntry> = view.world.skills.iter().filter(|s| s.passive == (tab == 1)).cloned().collect();
-        let icons: Vec<Option<egui::TextureId>> = skills.iter().map(|s| self.icon(skill_icon_name(view.tables, s.id, s.level))).collect();
+        let mut tab = self.skill_tab.min(2);
+        let learnable: Vec<l2_net::game::packets::LearnableSkill> = view.world.windows.learnable.as_ref().map(|l| l.skills.clone()).unwrap_or_default();
+        // One slot per skill: (id, level, passive, learn).
+        let shown: Vec<(i32, i32, bool, Option<l2_net::game::packets::LearnableSkill>)> = if tab == 2 {
+            learnable.iter().map(|l| (l.id, l.next_level, false, Some(*l))).collect()
+        } else {
+            view.world.skills.iter().filter(|s| s.passive == (tab == 1)).map(|s| (s.id, s.level, s.passive, None)).collect()
+        };
+        let icons: Vec<Option<egui::TextureId>> = shown.iter().map(|s| self.icon(skill_icon_name(view.tables, s.0, s.1))).collect();
         let picked = match self.picked {
-            Some(Picked::Skill(id)) => view.world.skills.iter().find(|s| s.id == id).cloned(),
+            Some(Picked::Skill(id)) => view.world.skills.iter().find(|s| s.id == id).map(|s| (s.id, s.level, s.passive, None)),
+            Some(Picked::Learn(id)) => learnable.iter().find(|l| l.id == id).map(|l| (l.id, l.next_level, false, Some(*l))),
             _ => None,
         };
-        let picked_icon = picked.as_ref().and_then(|s| self.icon(skill_icon_name(view.tables, s.id, s.level)));
+        let picked_icon = picked.and_then(|s| self.icon(skill_icon_name(view.tables, s.0, s.1)));
         let (active, passive) = (view.world.skills.iter().filter(|s| !s.passive).count(), view.world.skills.iter().filter(|s| s.passive).count());
+        let my_level = view.world.me.as_ref().map_or(0, |me| me.level);
+        let sp = view.world.stats.sp;
         let mut tapped = None;
         let mut action = None;
         let closed = Self::framed_window(ctx, "m_win_skills", "Habilidades", screen, |ui| {
-            let labels = [format!("Ativas ({active})"), format!("Passivas ({passive})")];
-            game_tabs(ui, "skills", &mut tab, &[labels[0].as_str(), labels[1].as_str()]);
+            let labels = [format!("Ativas ({active})"), format!("Passivas ({passive})"), format!("Aprender ({})", learnable.len())];
+            game_tabs(ui, "skills", &mut tab, &[labels[0].as_str(), labels[1].as_str(), labels[2].as_str()]);
             let grid_h = ui.available_height() - if picked.is_some() { 64.0 } else { 34.0 };
             egui::ScrollArea::vertical().id_salt("skill_grid").max_height(grid_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
-                if view.world.skills.is_empty() {
-                    ui.label(egui::RichText::new("O servidor ainda não mandou a lista de skills.").color(Color32::from_gray(160)));
+                if shown.is_empty() {
+                    let empty = match tab {
+                        2 => "Nenhuma skill para aprender agora. Suba de nível para liberar mais.",
+                        _ if view.world.skills.is_empty() => "O servidor ainda não mandou a lista de skills.",
+                        _ => "Nada nesta aba.",
+                    };
+                    ui.label(egui::RichText::new(empty).color(Color32::from_gray(160)));
                 }
-                tapped = grid(ui, skills.len(), |ui, i| {
-                    let skill = &skills[i];
-                    let response = slot(ui, icons[i], &skill_name(view.tables, skill.id, skill.level), picked.as_ref().is_some_and(|p| p.id == skill.id));
-                    outlined_text(ui.painter(), response.rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &skill.level.to_string(), 9.0);
+                tapped = grid(ui, shown.len(), |ui, i| {
+                    let (id, level, _, learn) = shown[i];
+                    let response = slot(ui, icons[i], &skill_name(view.tables, id, level), picked.is_some_and(|p| p.0 == id));
+                    let p = ui.painter();
+                    outlined_text(p, response.rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &level.to_string(), 9.0);
+                    if learn.is_some_and(|l| l.requirements > my_level) {
+                        p.rect_filled(response.rect.shrink(2.0), CornerRadius::same(2), Color32::from_black_alpha(150));
+                    }
                     response
                 });
             });
-            match &picked {
-                Some(skill) => {
-                    let name = skill_name(view.tables, skill.id, skill.level);
-                    let line = format!("Nível {}{}", skill.level, if skill.passive { " · passiva" } else { "" });
-                    let buttons: &[&str] = if skill.passive { &[] } else { &["Usar", "Atalho"] };
-                    action = detail_bar(ui, picked_icon, &name, &line, buttons);
+            match picked {
+                Some((id, level, passive, learn)) => {
+                    let name = skill_name(view.tables, id, level);
+                    match learn {
+                        Some(l) => {
+                            let line = format!("Nível {level} · personagem nv {} · {} SP (você tem {sp})", l.requirements, l.sp_cost);
+                            action = detail_bar(ui, picked_icon, &name, &line, &["Aprender"]);
+                        }
+                        None => {
+                            let line = format!("Nível {level}{}", if passive { " · passiva" } else { "" });
+                            let buttons: &[&str] = if passive { &[] } else { &["Usar", "Atalho"] };
+                            action = detail_bar(ui, picked_icon, &name, &line, buttons);
+                        }
+                    }
                 }
-                None => hint(ui, "Toque numa skill para ver, usar ou pôr nos atalhos."),
+                None => hint(ui, if tab == 2 { "Toque numa skill para ver o que ela pede e aprender." } else { "Toque numa skill para ver, usar ou pôr nos atalhos." }),
             }
         });
         if tab != self.skill_tab {
@@ -289,12 +318,13 @@ impl MobileHud {
             self.picked = None;
         }
         if let Some(i) = tapped {
-            self.picked = Some(Picked::Skill(skills[i].id));
+            self.picked = Some(if shown[i].3.is_some() { Picked::Learn(shown[i].0) } else { Picked::Skill(shown[i].0) });
         }
-        if let (Some(skill), Some(button)) = (picked, action) {
-            match button {
-                0 => self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: skill.id, ctrl: self.ctrl, shift: self.shift })),
-                _ => self.add_shortcut(view, 2, skill.id, skill.level),
+        if let (Some((id, level, _, learn)), Some(button)) = (picked, action) {
+            match (learn, button) {
+                (Some(_), _) => self.pending.push(HudOut::Net(NetCommand::AcquireSkill { skill_id: id, level, mode: 0 })),
+                (None, 0) => self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: id, ctrl: self.ctrl, shift: self.shift })),
+                (None, _) => self.add_shortcut(view, 2, id, level),
             }
         }
         if closed {

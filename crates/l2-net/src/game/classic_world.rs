@@ -1667,3 +1667,76 @@ mod quest_list_tests {
         assert_eq!((list.quests.len(), list.quests[0].quest_id, list.quests[0].cond), (1, 255, 3));
     }
 }
+
+pub const OP_ACQUIRE_SKILL_LIST: u8 = 0x90;
+
+/// `AcquireSkillList` of Classic, which the server pushes for the skill window's "learn" tab:
+/// h count, then per skill d id, h level, q SP, c player level needed, c 0, c known, the
+/// items it takes (c count, then d id and q count each) and the skills it replaces (c count,
+/// then d id and h level each).
+pub fn read_acquire_skill_list(body: &[u8]) -> Result<super::packets::AcquireSkillList> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let declared = usize::from(r.read_h()?);
+    if declared > r.remaining() / 18 {
+        return Err(WireError::TooLong);
+    }
+    let mut skills = Vec::with_capacity(declared);
+    for _ in 0..declared {
+        let id = r.read_d()?;
+        let level = i32::from(r.read_h()?);
+        let sp = r.read_q()?;
+        let needs_level = i32::from(r.read_c()?);
+        r.read_c()?;
+        let _known = r.read_c()?;
+        for _ in 0..r.read_c()? {
+            r.read_d()?;
+            r.read_q()?;
+        }
+        for _ in 0..r.read_c()? {
+            r.read_d()?;
+            r.read_h()?;
+        }
+        skills.push(super::packets::LearnableSkill { id, next_level: level, max_level: level, sp_cost: sp.clamp(0, i64::from(i32::MAX)) as i32, requirements: needs_level });
+    }
+    Ok(super::packets::AcquireSkillList { mode: 0, skills })
+}
+
+/// `RequestAcquireSkill` of Classic: d id, h level, h sub-level, d type (0 for the class).
+pub fn request_acquire_skill(skill_id: i32, level: i32, kind: i32) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0x7c);
+    w.write_d(skill_id);
+    w.write_h(level as u16);
+    w.write_h(0);
+    w.write_d(kind);
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod acquire_tests {
+    use super::*;
+
+    #[test]
+    fn learnable_skills_read_with_items_and_replacements() {
+        let mut body = vec![0x90, 2, 0];
+        body.extend(3i32.to_le_bytes());
+        body.extend(2u16.to_le_bytes());
+        body.extend(150i64.to_le_bytes());
+        body.extend([5, 0, 0, 1]);
+        body.extend(1458i32.to_le_bytes());
+        body.extend(1i64.to_le_bytes());
+        body.push(0);
+        body.extend(1177i32.to_le_bytes());
+        body.extend(1u16.to_le_bytes());
+        body.extend(0i64.to_le_bytes());
+        body.extend([1, 0, 0, 0, 1]);
+        body.extend(1176i32.to_le_bytes());
+        body.extend(1u16.to_le_bytes());
+        let list = read_acquire_skill_list(&body).unwrap();
+        assert_eq!(list.skills.len(), 2);
+        assert_eq!((list.skills[0].id, list.skills[0].next_level, list.skills[0].sp_cost, list.skills[0].requirements), (3, 2, 150, 5));
+        assert_eq!(list.skills[1].id, 1177);
+        assert_eq!(request_acquire_skill(3, 2, 0), [0x7c, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}

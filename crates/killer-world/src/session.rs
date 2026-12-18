@@ -419,6 +419,7 @@ impl Session {
             cw::OP_SHORT_CUT_REGISTER => world(cw::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
             cw::OP_MY_TARGET_SELECTED => world(cw::read_my_target_selected(body).map(WorldEvent::MyTargetSelected)),
             hw::OP_NPC_HTML_MESSAGE => world(c4::read_npc_html_message(body).map(WorldEvent::NpcHtmlMessage)),
+            cw::OP_ACQUIRE_SKILL_LIST => world(cw::read_acquire_skill_list(body).map(WorldEvent::AcquireSkillList)),
             cw::OP_QUEST_LIST => world(cw::read_quest_list(body).map(WorldEvent::QuestList)),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_NPC_QUEST_HTML_MESSAGE) => world(cw::read_npc_quest_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_EX => {
