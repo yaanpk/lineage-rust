@@ -22,41 +22,57 @@ pub enum Elem {
     Target,
     Radar,
     Menu,
-    Skills,
+    /// One shortcut slot of the wheel, each moved on its own.
+    Slot(u8),
     Attack,
     Actions,
     Chat,
 }
 
 impl Elem {
-    pub const ALL: [Elem; 9] = [Elem::Status, Elem::Buffs, Elem::Target, Elem::Radar, Elem::Menu, Elem::Skills, Elem::Attack, Elem::Actions, Elem::Chat];
+    pub fn all() -> Vec<Elem> {
+        let mut all = vec![Elem::Status, Elem::Buffs, Elem::Target, Elem::Radar, Elem::Menu];
+        all.extend((0..crate::mobile_hud::WHEEL_SLOTS as u8).map(Elem::Slot));
+        all.extend([Elem::Attack, Elem::Actions, Elem::Chat]);
+        all
+    }
 
-    pub fn key(self) -> &'static str {
+    pub fn key(self) -> String {
+        if let Elem::Slot(i) = self {
+            return format!("slot{i}");
+        }
         match self {
+            Elem::Slot(_) => unreachable!(),
             Elem::Status => "status",
             Elem::Buffs => "buffs",
             Elem::Target => "target",
             Elem::Radar => "radar",
             Elem::Menu => "menu",
-            Elem::Skills => "skills",
+
             Elem::Attack => "attack",
             Elem::Actions => "actions",
             Elem::Chat => "chat",
         }
+        .to_string()
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
+        if let Elem::Slot(i) = self {
+            return format!("Atalho {}", i + 1);
+        }
         match self {
+            Elem::Slot(_) => unreachable!(),
             Elem::Status => "Status (HP/MP)",
             Elem::Buffs => "Buffs",
             Elem::Target => "Alvo",
             Elem::Radar => "Minimapa",
             Elem::Menu => "Botões do menu",
-            Elem::Skills => "Atalhos de skill",
+
             Elem::Attack => "Botão Atacar",
             Elem::Actions => "Barra de ações",
             Elem::Chat => "Chat",
         }
+        .to_string()
     }
 
     /// The egui area ids the part is drawn in.
@@ -67,7 +83,7 @@ impl Elem {
             Elem::Target => vec![egui::Id::new("m_target")],
             Elem::Radar => vec![egui::Id::new("m_radar")],
             Elem::Menu => vec![egui::Id::new("m_menu")],
-            Elem::Skills => (0..crate::mobile_hud::WHEEL_SLOTS).map(|i| egui::Id::new(("m_slot", i))).collect(),
+            Elem::Slot(i) => vec![egui::Id::new(("m_slot", usize::from(i)))],
             Elem::Attack => vec![egui::Id::new("m_attack")],
             Elem::Actions => vec![egui::Id::new("m_actions")],
             Elem::Chat => vec![egui::Id::new("m_chat")],
@@ -81,8 +97,7 @@ impl Elem {
             Elem::Status | Elem::Buffs => Align2::LEFT_TOP,
             Elem::Target => Align2::CENTER_TOP,
             Elem::Radar | Elem::Menu => Align2::RIGHT_TOP,
-            Elem::Skills => Align2::RIGHT_BOTTOM,
-            Elem::Attack => Align2::CENTER_CENTER,
+            Elem::Slot(_) | Elem::Attack => Align2::CENTER_CENTER,
             Elem::Actions => Align2::CENTER_BOTTOM,
             Elem::Chat => Align2::LEFT_BOTTOM,
         }
@@ -128,15 +143,15 @@ pub struct Profile {
 
 impl Profile {
     pub fn get(&self, elem: Elem) -> Place {
-        self.places.get(elem.key()).copied().unwrap_or_default()
+        self.places.get(&elem.key()).copied().unwrap_or_default()
     }
 
     pub fn set(&mut self, elem: Elem, place: Place) {
         let place = place.sane();
         if place == Place::default() {
-            self.places.remove(elem.key());
+            self.places.remove(&elem.key());
         } else {
-            self.places.insert(elem.key().to_string(), place);
+            self.places.insert(elem.key(), place);
         }
     }
 }

@@ -364,7 +364,7 @@ impl MobileHud {
         for (index, slot_center) in wheel_slots(center).into_iter().enumerate() {
             let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
             let rect = Rect::from_center_size(slot_center, vec2(SLOT_R * 2.0, SLOT_R * 2.0));
-            let alpha_skills = self.layout.place(Elem::Skills).alpha;
+            let alpha_skills = self.layout.place(Elem::Slot(index as u8)).alpha;
             egui::Area::new(egui::Id::new(("m_slot", index))).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
             ui.multiply_opacity(alpha_skills);
                 let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
@@ -807,7 +807,7 @@ impl MobileHud {
 
     /// Moves and scales each part's egui layers to where the player put it.
     fn apply_layout(&self, ctx: &egui::Context) {
-        for elem in Elem::ALL {
+        for elem in Elem::all() {
             let transform = self.bounds.get(&elem).map_or(egui::emath::TSTransform::IDENTITY, |bounds| self.layout.place(elem).transform(elem, *bounds));
             for id in elem.area_ids() {
                 ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), transform);
@@ -816,7 +816,7 @@ impl MobileHud {
     }
 
     fn record_bounds(&mut self, ctx: &egui::Context) {
-        for elem in Elem::ALL {
+        for elem in Elem::all() {
             let rects: Vec<Rect> = elem.area_ids().into_iter().filter_map(|id| ctx.memory(|m| m.area_rect(id))).collect();
             if let Some(first) = rects.first() {
                 let bounds = rects.iter().fold(*first, |acc, r| acc.union(*r));
@@ -856,7 +856,7 @@ impl MobileHud {
     /// A frame over each part: drag it to move it, tap it to pick it for the sliders.
     fn edit_overlay(&mut self, ctx: &egui::Context, screen: Rect) {
         let selected = self.editor.as_ref().and_then(|e| e.selected);
-        let mut order: Vec<Elem> = Elem::ALL.into_iter().filter(|e| Some(*e) != selected).collect();
+        let mut order: Vec<Elem> = Elem::all().into_iter().filter(|e| Some(*e) != selected).collect();
         order.extend(selected);
         for elem in order {
             let Some(bounds) = self.bounds.get(&elem).copied() else { continue };
@@ -865,7 +865,7 @@ impl MobileHud {
             let is_selected = selected == Some(elem);
             let mut picked = false;
             let mut delta = Vec2::ZERO;
-            egui::Area::new(egui::Id::new(("m_edit", elem.key()))).fixed_pos(drawn.min).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Area::new(egui::Id::new(("m_edit", elem.key().as_str()))).fixed_pos(drawn.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 let (rect, response) = ui.allocate_exact_size(drawn.size(), Sense::click_and_drag());
                 let p = ui.painter();
                 let (fill, stroke) = if is_selected {
@@ -1595,9 +1595,10 @@ mod preview {
         if std::env::var("HUD_PREVIEW_EDIT").is_ok() {
             hud.layout_path = Some(std::env::temp_dir().join("hud_preview_layout.json"));
             hud.start_editing();
-            hud.layout.profile_mut().set(Elem::Skills, Place { dx: -20.0, dy: 0.0, scale: 0.85, alpha: 0.7 });
+            hud.layout.profile_mut().set(Elem::Slot(3), Place { dx: -60.0, dy: -20.0, scale: 1.3, alpha: 0.8 });
+            hud.layout.profile_mut().set(Elem::Slot(9), Place { dx: -250.0, dy: 30.0, scale: 1.0, alpha: 1.0 });
             hud.layout.profile_mut().set(Elem::Chat, Place { dx: 0.0, dy: -40.0, scale: 0.9, alpha: 1.0 });
-            hud.editor.as_mut().unwrap().selected = Some(Elem::Skills);
+            hud.editor.as_mut().unwrap().selected = Some(Elem::Slot(3));
         }
         let mut textures = HashMap::new();
         let mut image = Vec::new();
