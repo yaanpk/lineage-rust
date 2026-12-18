@@ -663,7 +663,11 @@ impl MobileHud {
 
     /// A centred window with the gold frame and a big close button; returns true when closed.
     fn framed_window(ctx: &egui::Context, id: &str, title: &str, screen: Rect, add: impl FnOnce(&mut egui::Ui)) -> bool {
-        let width = (screen.width() * 0.52).clamp(280.0, 520.0);
+        Self::framed_window_wide(ctx, id, title, screen, (screen.width() * 0.52).clamp(280.0, 520.0), add)
+    }
+
+    fn framed_window_wide(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        let width = width.min(screen.width() - 8.0);
         let height = (screen.height() - 24.0).max(180.0);
         let mut close = false;
         let mut dragged = Vec2::ZERO;
@@ -1567,7 +1571,9 @@ mod preview {
             .map(|&(slot, skill_id)| l2_net::game::packets::Shortcut { slot, kind: l2_net::game::packets::ShortcutKind::Skill { skill_id, level: 1 }, character_type: 1 })
             .collect();
         let item = |object_id: i32, item_id: i32, count: i32, type2: i16, equipped: bool, enchant: i16| l2_net::game::packets::InventoryItem {
-            type1: 0, object_id, item_id, count, type2, custom_type1: 0, equipped, body_part: 0, enchant, custom_type2: 0,
+            type1: 0, object_id, item_id, count, type2, custom_type1: 0, equipped,
+            body_part: match item_id { 2369 => 0x80, 1146 => 0x400, 1147 => 0x800, _ => 0 },
+            enchant, custom_type2: 0,
         };
         world.inventory.items = vec![
             item(100, 57, 1_234_567, 4, false, 0),

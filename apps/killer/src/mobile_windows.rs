@@ -164,39 +164,131 @@ impl MobileHud {
         }
     }
 
-    /// Alt+V: the PC client's tabs over a grid of slots, adena and weight at the bottom.
+    /// Alt+V like the PC client: what is worn on the left, in the client's own slot art; the
+    /// bag on the right with the PC's tabs, the slot count, adena and the weight bar.
     pub(super) fn inventory_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        const TABS: [&str; 5] = ["Todos", "Equipamento", "Consumíveis", "Materiais", "Missão"];
+        const TABS: [(&str, Option<&str>); 6] = [
+            ("Todos", None),
+            ("Equip.", Some("L2UI_CT1.InventoryWnd.Inventory_Tab_Equip")),
+            ("Consum.", Some("L2UI_CT1.InventoryWnd.Inventory_Tab_Consume")),
+            ("Mater.", Some("L2UI_CT1.InventoryWnd.Inventory_Tab_Material")),
+            ("Missão", Some("L2UI_CT1.InventoryWnd.Inventory_Tab_Quest")),
+            ("Outros", Some("L2UI_CT1.InventoryWnd.Inventory_Tab_ETC")),
+        ];
+        let all = &view.world.inventory.items;
+        let worn = worn_slots(all);
+        let worn_ids: std::collections::HashSet<i32> = worn.iter().flatten().map(|i| i.object_id).collect();
         let wanted = |item: &l2_net::game::packets::InventoryItem, tab: usize| match tab {
             1 => (0..=2).contains(&item.type2),
             2 => item.type2 == 5 && is_consumable(view.tables, item.item_id),
-            3 => item.type2 == 5 && !is_consumable(view.tables, item.item_id),
+            3 => item.type2 == 5 && is_material(view.tables, item.item_id),
             4 => item.type2 == 3,
+            5 => item.type2 == 5 && !is_consumable(view.tables, item.item_id) && !is_material(view.tables, item.item_id),
             _ => true,
         };
-        let items: Vec<l2_net::game::packets::InventoryItem> = view.world.inventory.items.iter().filter(|i| i.item_id != ADENA_ID && wanted(i, self.inv_filter)).cloned().collect();
+        // Worn items show on the doll, not in the bag, as on the PC.
+        let items: Vec<l2_net::game::packets::InventoryItem> =
+            all.iter().filter(|i| i.item_id != ADENA_ID && !worn_ids.contains(&i.object_id) && wanted(i, self.inv_filter)).cloned().collect();
         let icons: Vec<Option<egui::TextureId>> = items.iter().map(|i| self.icon(item_icon_name(view.tables, i.item_id))).collect();
+        let worn_icons: Vec<Option<egui::TextureId>> = worn.iter().map(|w| w.as_ref().and_then(|i| self.icon(item_icon_name(view.tables, i.item_id)))).collect();
+        let tab_icons: Vec<Option<egui::TextureId>> = TABS.iter().map(|t| t.1.and_then(|n| self.icon(Some(n.to_string())))).collect();
+        let slot_art = self.icon(Some("L2UI_CT1.InventoryWnd.Inventory_DF_EquipSlot_Classic".to_string()));
+        let empty_slot = self.icon(Some("L2UI_CT1.ItemWindow.ItemWindow_DF_SlotBox_Default".to_string()));
+        let adena_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Adena".to_string()));
+        let weight_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Weight".to_string()));
         let picked = match self.picked {
-            Some(Picked::Item(object_id)) => view.world.inventory.items.iter().find(|i| i.object_id == object_id).cloned(),
+            Some(Picked::Item(object_id)) => all.iter().find(|i| i.object_id == object_id).cloned(),
             _ => None,
         };
         let picked_icon = picked.as_ref().and_then(|i| self.icon(item_icon_name(view.tables, i.item_id)));
-        let adena = view.world.inventory.items.iter().find(|i| i.item_id == ADENA_ID).map_or(0, |i| i.count);
+        let adena = all.iter().find(|i| i.item_id == ADENA_ID).map_or(0, |i| i.count);
         let stats = &view.world.stats;
-        let total = view.world.inventory.items.len();
         let limit = view.world.inventory_limit;
+        let used = all.len();
         let mut tab = self.inv_filter;
-        let mut tapped = None;
+        let mut tapped: Option<i32> = None;
         let mut action = None;
-        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
-            game_tabs(ui, "inv", &mut tab, &TABS);
-            let grid_h = ui.available_height() - if picked.is_some() { 96.0 } else { 54.0 };
-            egui::ScrollArea::vertical().id_salt("inv_grid").max_height(grid_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
-                if items.is_empty() {
-                    ui.label(egui::RichText::new("Nada nesta aba.").color(Color32::from_gray(160)));
+        let width = (screen.width() * 0.86).clamp(320.0, 760.0);
+        let closed = Self::framed_window_wide(ctx, "m_win_inventory", "Inventário", screen, width, |ui| {
+            let full = ui.available_rect_before_wrap();
+            let bottom_h = 30.0 + if picked.is_some() { 48.0 } else { 0.0 };
+            let body_h = (full.height() - bottom_h).max(120.0);
+            // The doll: the client's slot art, rows packed so it fits the phone's height.
+            let scale = body_h / PAPERDOLL_H;
+            let doll = Rect::from_min_size(full.min, vec2(PAPERDOLL_W * scale, body_h));
+            ui.painter().rect_filled(doll, CornerRadius::same(4), Color32::from_rgb(20, 18, 15));
+            ui.painter().rect_stroke(doll, CornerRadius::same(4), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+            for (k, place) in PAPERDOLL.iter().enumerate() {
+                let rect = Rect::from_min_size(doll.min + vec2(place.at.0, place.at.1) * scale, vec2(36.0, 36.0) * scale);
+                let response = ui.interact(rect, egui::Id::new(("m_doll", k)), Sense::click());
+                let p = ui.painter();
+                match (place.art, slot_art) {
+                    (Some((u, v)), Some(art)) => {
+                        p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
+                    }
+                    _ => match empty_slot {
+                        Some(texture) => {
+                            p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(36.0 / 64.0, 36.0 / 64.0)), Color32::WHITE);
+                        }
+                        None => {
+                            p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(40, 38, 34));
+                        }
+                    },
                 }
-                tapped = grid(ui, items.len(), |ui, i| {
-                    let item = &items[i];
+                if let Some(item) = &worn[k] {
+                    p.rect_filled(rect.shrink(1.0), CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
+                    if let Some(texture) = worn_icons[k] {
+                        p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if item.enchant > 0 {
+                        outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.0);
+                    }
+                    if picked.as_ref().is_some_and(|i| i.object_id == item.object_id) {
+                        p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.5, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
+                    }
+                    if response.clicked() {
+                        tapped = Some(item.object_id);
+                    }
+                }
+            }
+            // The bag.
+            let bag = Rect::from_min_max(pos2(doll.right() + 8.0, full.top()), pos2(full.right(), full.top() + body_h));
+            let mut bag_ui = ui.new_child(egui::UiBuilder::new().max_rect(bag).layout(egui::Layout::top_down(egui::Align::Min)));
+            let bag_ui = &mut bag_ui;
+            bag_ui.horizontal(|ui| {
+                for (i, (label, _)) in TABS.iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(((bag.width() - 70.0) / TABS.len() as f32 - 3.0).clamp(36.0, 70.0), 28.0), Sense::click());
+                    let on = tab == i;
+                    let p = ui.painter();
+                    p.rect(rect, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, if on { Color32::from_rgb(82, 64, 34) } else { Color32::from_rgb(28, 24, 19) }, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
+                    match tab_icons[i] {
+                        Some(texture) => {
+                            p.image(texture, Rect::from_center_size(rect.center(), vec2(32.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if on { Color32::WHITE } else { Color32::from_gray(170) });
+                        }
+                        None => {
+                            p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), if on { GOLD } else { Color32::from_gray(175) });
+                        }
+                    }
+                    if response.clicked() {
+                        tab = i;
+                    }
+                }
+                let count = if limit > 0 { format!("({used}/{limit})") } else { format!("({used})") };
+                ui.label(egui::RichText::new(count).size(11.5).color(Color32::from_gray(190)));
+            });
+            bag_ui.painter().line_segment([pos2(bag.left(), bag.top() + 30.0), pos2(bag.right(), bag.top() + 30.0)], Stroke::new(1.0, GOLD));
+            bag_ui.add_space(4.0);
+            egui::ScrollArea::vertical().id_salt("inv_grid").auto_shrink([false, false]).show(bag_ui, |ui| {
+                let columns = (((ui.available_width() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize).max(1);
+                let rows_fill = ((ui.available_height() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize;
+                let cells = items.len().max(columns * rows_fill).div_ceil(columns) * columns;
+                let hit = grid(ui, cells, |ui, i| {
+                    let Some(item) = items.get(i) else {
+                        // Empty cells, as on the PC, so the bag reads as a bag.
+                        let (rect, response) = ui.allocate_exact_size(vec2(SLOT, SLOT), Sense::hover());
+                        ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(14, 13, 12), Stroke::new(1.0, Color32::from_rgb(44, 40, 34)), egui::StrokeKind::Inside);
+                        return response;
+                    };
                     let response = slot(ui, icons[i], &item_name(view.tables, item.item_id), picked.as_ref().is_some_and(|p| p.object_id == item.object_id));
                     let rect = response.rect;
                     let p = ui.painter();
@@ -213,29 +305,46 @@ impl MobileHud {
                     }
                     response
                 });
+                if let Some(i) = hit.filter(|i| *i < items.len()) {
+                    tapped = Some(items[i].object_id);
+                }
             });
+            // Under both: the picked item, then adena and weight.
+            ui.allocate_rect(Rect::from_min_max(full.min, pos2(full.right(), full.top() + body_h)), Sense::hover());
             if let Some(item) = &picked {
                 let name = format!("{}{}", if item.enchant > 0 { format!("+{} ", item.enchant) } else { String::new() }, item_name(view.tables, item.item_id));
                 let line = if item.count > 1 { format!("Quantidade: {}", item.count) } else if item.equipped { "Equipado".to_string() } else { String::new() };
                 let use_label = if (0..=2).contains(&item.type2) { if item.equipped { "Tirar" } else { "Equipar" } } else { "Usar" };
                 action = detail_bar(ui, picked_icon, &name, &line, &[use_label, "Atalho"]);
             }
-            ui.add(egui::Separator::default().spacing(4.0));
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("Adena: {}", group_digits(adena))).size(12.0).color(GOLD));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let weight = if stats.max_load > 0 { format!("{:.0}%", stats.load as f32 * 100.0 / stats.max_load as f32) } else { "—".into() };
-                    let slots = if limit > 0 { format!("{total}/{limit}") } else { total.to_string() };
-                    ui.label(egui::RichText::new(format!("Peso {weight}   Itens {slots}")).size(12.0).color(Color32::from_gray(200)));
-                });
+                ui.set_height(26.0);
+                if let Some(texture) = adena_icon {
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::hover());
+                ui.painter().rect(rect, CornerRadius::same(2), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, Color32::from_rgb(70, 62, 48)), egui::StrokeKind::Inside);
+                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(12.5), Color32::WHITE);
+                ui.add_space(10.0);
+                if let Some(texture) = weight_icon {
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let weight = if stats.max_load > 0 { (stats.load as f32 / stats.max_load as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 4.0).clamp(80.0, 220.0), 16.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 20, 20));
+                let color = if weight >= 0.8 { Color32::from_rgb(200, 60, 40) } else if weight >= 0.5 { Color32::from_rgb(210, 160, 40) } else { Color32::from_rgb(200, 170, 60) };
+                p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * weight, rect.height())), CornerRadius::same(2), color);
+                p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(10.5), Color32::WHITE);
             });
         });
         if tab != self.inv_filter {
             self.inv_filter = tab;
-            self.picked = None;
         }
-        if let Some(i) = tapped {
-            self.picked = Some(Picked::Item(items[i].object_id));
+        if let Some(object_id) = tapped {
+            self.picked = Some(Picked::Item(object_id));
         }
         if let (Some(item), Some(button)) = (picked, action) {
             match button {
@@ -541,11 +650,66 @@ impl MobileHud {
 
 const ADENA_ID: i32 = 57;
 
-/// Potions, scrolls, shots and food — what a tap uses up — against materials, recipes, dyes
-/// and crops, by the `family` column of `EtcItemgrp` (7 material, 6 recipe, 12 dye, 13–17
-/// seeds and crops).
+/// One place on the doll: where it is drawn (in the slot art's pixels, the gap above the
+/// bottom row closed), the art cell with its ghost icon, and the body parts it takes.
+struct DollPlace {
+    at: (f32, f32),
+    art: Option<(f32, f32)>,
+    parts: &'static [u32],
+}
+
+const PAPERDOLL_W: f32 = 220.0;
+const PAPERDOLL_H: f32 = 352.0;
+
+/// `Inventory_DF_EquipSlot_Classic`: hair, head, hair 2; gloves, chest, boots; cloak, legs,
+/// belt; weapon and shield; earrings and brooch; rings and necklace; bracelets and talisman.
+const PAPERDOLL: [DollPlace; 19] = [
+    DollPlace { at: (36.0, 8.0), art: Some((42.0, 30.0)), parts: &[0x0001_0000, 0x0008_0000] },
+    DollPlace { at: (93.0, 8.0), art: Some((99.0, 30.0)), parts: &[0x0040] },
+    DollPlace { at: (150.0, 8.0), art: Some((156.0, 30.0)), parts: &[0x0004_0000] },
+    DollPlace { at: (36.0, 54.0), art: Some((42.0, 78.0)), parts: &[0x0200] },
+    DollPlace { at: (93.0, 54.0), art: Some((99.0, 78.0)), parts: &[0x0400, 0x8000, 0x0002_0000] },
+    DollPlace { at: (150.0, 54.0), art: Some((156.0, 78.0)), parts: &[0x1000] },
+    DollPlace { at: (36.0, 100.0), art: Some((42.0, 126.0)), parts: &[0x2000] },
+    DollPlace { at: (93.0, 100.0), art: Some((99.0, 126.0)), parts: &[0x0800] },
+    DollPlace { at: (150.0, 100.0), art: Some((156.0, 126.0)), parts: &[0x1000_0000] },
+    DollPlace { at: (64.0, 148.0), art: Some((65.0, 174.0)), parts: &[0x0080, 0x4000] },
+    DollPlace { at: (122.0, 148.0), art: None, parts: &[0x0100] },
+    DollPlace { at: (22.0, 198.0), art: Some((28.0, 226.0)), parts: &[0x0004, 0x0006] },
+    DollPlace { at: (93.0, 198.0), art: Some((99.0, 226.0)), parts: &[0x0002, 0x0006] },
+    DollPlace { at: (164.0, 198.0), art: Some((170.0, 226.0)), parts: &[0x2000_0000] },
+    DollPlace { at: (22.0, 244.0), art: Some((28.0, 274.0)), parts: &[0x0020, 0x0030] },
+    DollPlace { at: (93.0, 244.0), art: Some((99.0, 274.0)), parts: &[0x0010, 0x0030] },
+    DollPlace { at: (164.0, 244.0), art: Some((170.0, 274.0)), parts: &[0x0008] },
+    DollPlace { at: (27.0, 300.0), art: Some((33.0, 391.0)), parts: &[0x0020_0000] },
+    DollPlace { at: (158.0, 300.0), art: Some((164.0, 391.0)), parts: &[0x0010_0000] },
+];
+
+/// What is worn in each doll place, from each equipped item's body part. A pair (both
+/// earrings or rings) fills the first free of its two places.
+fn worn_slots(items: &[l2_net::game::packets::InventoryItem]) -> Vec<Option<l2_net::game::packets::InventoryItem>> {
+    let mut worn: Vec<Option<l2_net::game::packets::InventoryItem>> = vec![None; PAPERDOLL.len()];
+    for item in items.iter().filter(|i| i.equipped) {
+        let part = item.body_part as u32;
+        let free = PAPERDOLL.iter().enumerate().find(|(k, place)| place.parts.contains(&part) && worn[*k].is_none()).map(|(k, _)| k);
+        let any = PAPERDOLL.iter().position(|place| place.parts.contains(&part));
+        if let Some(k) = free.or(any) {
+            worn[k] = Some(item.clone());
+        }
+    }
+    worn
+}
+
+/// Materials, recipes, dyes and crops (`EtcItemgrp` families 6, 7, 12 and 13–17).
+fn is_material(tables: Option<&DatTables>, item_id: i32) -> bool {
+    tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_some_and(|item| matches!(item.family, 6 | 7 | 12 | 13..=17))
+}
+
+/// Potions, scrolls, shots, arrows and the like — what a tap uses up — by the `family`
+/// column of `EtcItemgrp` (1 arrow, 2 potion, 3–5 scrolls, 19–21 and 23 on: lures, blessed
+/// scrolls, elixirs, bolts…). Anything else that is not a material goes to "Outros".
 fn is_consumable(tables: Option<&DatTables>, item_id: i32) -> bool {
-    tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_none_or(|item| !matches!(item.family, 6 | 7 | 12 | 13..=17))
+    tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_some_and(|item| matches!(item.family, 1..=5 | 19..=21 | 23..=40))
 }
 
 fn compact_count(count: i32) -> String {
