@@ -1,3 +1,4 @@
+#![allow(dead_code)] // the old circles, kept for the desktop touch build and their tests
 use winit::dpi::PhysicalPosition;
 use winit::event::{Touch, TouchPhase};
 

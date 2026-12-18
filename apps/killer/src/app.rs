@@ -1550,6 +1550,7 @@ impl App {
                 }
                 crate::mobile_hud::HudOut::Act(object_id) => self.select_target(object_id),
                 crate::mobile_hud::HudOut::CloseHtml => self.world.npc_html = None,
+                crate::mobile_hud::HudOut::Button(button) => self.press_touch_button(button),
             }
         }
     }
@@ -3852,29 +3853,6 @@ impl App {
             painter.circle(center, radius * 0.4, egui::Color32::from_rgba_unmultiplied(235, 242, 255, 70), egui::Stroke::NONE);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
-            let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
-            let screen = (f64::from(size.0), f64::from(size.1));
-            let scale = stage.window.scale_factor();
-            let painter = stage.egui.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("botões de toque")));
-            for button in crate::touch_hud::Button::ALL {
-                let circle = crate::touch_hud::circle(button, screen, scale);
-                let held = self.touch_hud.pressed() == Some(button);
-                let (fill, edge) = match button {
-                    crate::touch_hud::Button::Attack => ((205, 70, 45), (255, 205, 160)),
-                    crate::touch_hud::Button::Target => ((55, 95, 175), (170, 205, 255)),
-                    crate::touch_hud::Button::Pickup => ((55, 140, 85), (175, 235, 195)),
-                };
-                let alpha = if held { 235 } else { 175 };
-                let center = egui::pos2((circle.center.x * per_point) as f32, (circle.center.y * per_point) as f32);
-                let radius = (circle.radius * per_point) as f32 * if held { 0.94 } else { 1.0 };
-                painter.circle(center, radius, egui::Color32::from_rgba_unmultiplied(fill.0, fill.1, fill.2, alpha), egui::Stroke::new(3.0, egui::Color32::from_rgba_unmultiplied(edge.0, edge.1, edge.2, 230)));
-                let size_text = if button == crate::touch_hud::Button::Attack { 15.0 } else { 11.0 };
-                painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
-            }
-            let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
-            painter.text(egui::pos2((f64::from(size.0) * per_point) as f32 - 6.0, 140.0), egui::Align2::RIGHT_TOP, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
-        }
-        if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
             let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect(), client_root: &self.client_root };
             self.mobile_hud.paint(&stage.egui.ctx, &view);
         }
@@ -4412,11 +4390,8 @@ impl ApplicationHandler for App {
                             }
                             return;
                         }
-                        let (consumed, fired) = self.touch_hud.handle(touch, screen, scale);
-                        if let Some(button) = fired {
-                            self.press_touch_button(button);
-                        }
-                        if consumed { Vec::new() } else { self.joystick.handle(touch, screen, scale) }
+                        // The phone HUD draws its own attack / target / pick-up buttons.
+                        self.joystick.handle(touch, screen, scale)
                     }
                     _ => {
                         self.joystick.reset();

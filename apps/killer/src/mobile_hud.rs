@@ -19,6 +19,8 @@ pub enum HudOut {
     /// Acts on an object the way a tap on it in the world would (talk, attack, pick up).
     Act(i32),
     CloseHtml,
+    /// The attack / next target / pick up buttons.
+    Button(crate::touch_hud::Button),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,10 @@ pub struct MobileHud {
     captured: Option<u64>,
     pub pending: Vec<HudOut>,
     inv_filter: usize,
+    ctrl: bool,
+    shift: bool,
+    chat_tab: usize,
+    target_info: bool,
 }
 
 impl Default for MobileHud {
@@ -59,6 +65,10 @@ impl Default for MobileHud {
             captured: None,
             pending: Vec::new(),
             inv_filter: 0,
+            ctrl: false,
+            shift: false,
+            chat_tab: 0,
+            target_info: false,
         }
     }
 }
@@ -116,11 +126,12 @@ impl MobileHud {
         self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(view.client_root.to_path_buf())).poll(ctx);
         let screen = ctx.content_rect();
         self.status_panel(ctx, view);
+        self.buffs(ctx, view);
         self.target_panel(ctx, view, screen);
         self.radar(ctx, view, screen);
         self.menu_buttons(ctx, screen);
-        self.skill_bar(ctx, view, screen);
-        self.buffs(ctx, view);
+        self.skill_wheel(ctx, view, screen);
+        self.action_row(ctx, screen);
         self.chat_box(ctx, view, screen);
         match self.panel {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
@@ -134,24 +145,31 @@ impl MobileHud {
 
     fn status_panel(&mut self, ctx: &egui::Context, view: &MobileView) {
         let Some(me) = view.world.me.as_ref() else { return };
-        egui::Area::new(egui::Id::new("m_status")).fixed_pos(pos2(6.0, 6.0)).order(egui::Order::Middle).show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(vec2(214.0, 74.0), Sense::click());
+        egui::Area::new(egui::Id::new("m_status")).fixed_pos(pos2(8.0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(STATUS_W, STATUS_H), Sense::click());
             let p = ui.painter();
-            p.rect(rect, CornerRadius::same(6), PANEL, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-            p.text(rect.min + vec2(8.0, 4.0), Align2::LEFT_TOP, format!("Lv {}  {}", me.level, me.name), FontId::proportional(13.0), GOLD);
-            let bar = |y: f32, value: Option<(i32, i32)>, color: Color32, label: &str| {
-                let r = Rect::from_min_size(rect.min + vec2(8.0, y), vec2(rect.width() - 16.0, 11.0));
-                draw_bar(p, r, value, color, label);
-            };
-            bar(22.0, me.cp, CP, "CP");
-            bar(35.0, me.hp, HP, "HP");
-            bar(48.0, me.mp, MP, "MP");
+            gold_frame(p, rect);
+            let inner = rect.shrink2(vec2(10.0, 7.0));
+            p.text(inner.left_top(), Align2::LEFT_TOP, &me.name, FontId::proportional(14.0), Color32::from_rgb(245, 240, 225));
+            p.text(inner.right_top(), Align2::RIGHT_TOP, format!("Lv. {}", me.level), FontId::proportional(13.0), GOLD);
             let exp = view.world.user_extras.as_ref().map_or(0.0, |extras| extras.exp_percent);
-            let r = Rect::from_min_size(rect.min + vec2(8.0, 62.0), vec2(rect.width() - 16.0, 6.0));
-            p.rect_filled(r, CornerRadius::same(2), Color32::from_gray(30));
-            let fraction = if exp > 1.0 { exp / 100.0 } else { exp };
-            p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * fraction.clamp(0.0, 1.0), r.height())), CornerRadius::same(2), EXP);
-            p.text(r.right_center() + vec2(-2.0, 0.0), Align2::RIGHT_CENTER, format!("{:.2}%", fraction * 100.0), FontId::proportional(8.0), Color32::WHITE);
+            let exp = if exp > 1.0 { exp / 100.0 } else { exp };
+            let rows: [(&str, Option<(i32, i32)>, Color32); 3] = [("CP", me.cp, CP), ("HP", me.hp, HP), ("MP", me.mp, MP)];
+            for (i, (label, value, color)) in rows.into_iter().enumerate() {
+                let y = inner.top() + 22.0 + i as f32 * 15.0;
+                p.text(pos2(inner.left(), y + 6.0), Align2::LEFT_CENTER, label, FontId::proportional(10.0), GOLD);
+                let bar = Rect::from_min_size(pos2(inner.left() + 26.0, y), vec2(inner.width() - 26.0, 12.0));
+                draw_bar(p, bar, value, color, "");
+                if let Some((cur, max)) = value {
+                    p.text(bar.center(), Align2::CENTER_CENTER, format!("{cur} / {max}"), FontId::proportional(9.5), Color32::WHITE);
+                }
+            }
+            let y = inner.top() + 22.0 + 3.0 * 15.0;
+            p.text(pos2(inner.left(), y + 5.0), Align2::LEFT_CENTER, "EXP", FontId::proportional(9.0), GOLD);
+            let bar = Rect::from_min_size(pos2(inner.left() + 26.0, y), vec2(inner.width() - 26.0, 10.0));
+            p.rect_filled(bar, CornerRadius::same(2), Color32::from_gray(26));
+            p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * exp.clamp(0.0, 1.0), bar.height())), CornerRadius::same(2), EXP);
+            p.text(bar.center(), Align2::CENTER_CENTER, format!("{:.2}%", exp * 100.0), FontId::proportional(8.5), Color32::WHITE);
             if response.clicked() {
                 self.toggle(Panel::Character);
             }
@@ -161,254 +179,353 @@ impl MobileHud {
     fn target_panel(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(id) = view.world.target else { return };
         let Some(target) = view.world.entity(id) else { return };
-        let width = 214.0;
-        let pos = pos2(226.0, 6.0);
+        let width = 280.0;
+        let height = if self.target_info { 72.0 } else { 56.0 };
+        let pos = pos2(screen.center().x - width / 2.0, 8.0);
         egui::Area::new(egui::Id::new("m_target")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            gold_frame(ui.painter(), rect);
+            let button = 36.0;
+            let close = Rect::from_min_size(pos2(rect.right() - 8.0 - button, rect.top() + 10.0), vec2(button, button));
+            let info = close.translate(vec2(-button - 6.0, 0.0));
+            let body = Rect::from_min_max(rect.min + vec2(10.0, 7.0), pos2(info.left() - 8.0, rect.bottom() - 7.0));
             let p = ui.painter();
-            p.rect(rect, CornerRadius::same(6), PANEL, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
             let name = entity_name(target, view.tables);
-            let level = if target.level > 0 { format!("Lv {} ", target.level) } else { String::new() };
-            p.text(rect.min + vec2(8.0, 4.0), Align2::LEFT_TOP, format!("{level}{name}"), FontId::proportional(12.0), name_color(target));
-            let bar = Rect::from_min_size(rect.min + vec2(8.0, 22.0), vec2(rect.width() - 44.0, 11.0));
-            let percent = target.hp.filter(|(_, max)| *max > 0).map(|(cur, max)| cur as f32 / max as f32);
+            p.text(pos2(body.center().x, body.top()), Align2::CENTER_TOP, short(&name, 26), FontId::proportional(14.0), name_color(target));
+            let bar = Rect::from_min_size(pos2(body.left(), body.top() + 21.0), vec2(body.width(), 14.0));
             draw_bar(p, bar, target.hp, HP, "");
-            if let Some(f) = percent {
-                p.text(bar.center(), Align2::CENTER_CENTER, format!("{:.0}%", f * 100.0), FontId::proportional(9.0), Color32::WHITE);
+            let percent = target.hp.filter(|(_, max)| *max > 0).map(|(cur, max)| cur as f32 / max as f32 * 100.0);
+            p.text(bar.center(), Align2::CENTER_CENTER, percent.map_or("—".to_string(), |f| format!("{f:.0}%")), FontId::proportional(10.0), Color32::WHITE);
+            if self.target_info {
+                let level = if target.level > 0 { format!("Lv. {}  ", target.level) } else { String::new() };
+                let kind = match target.kind {
+                    EntityKind::Npc { attackable: true, .. } => "Monstro",
+                    EntityKind::Npc { .. } => "NPC",
+                    EntityKind::Player { .. } => "Jogador",
+                    EntityKind::Item { .. } => "Item",
+                };
+                p.text(pos2(body.center().x, bar.bottom() + 4.0), Align2::CENTER_TOP, format!("{level}{kind}"), FontId::proportional(10.5), Color32::from_gray(200));
             }
-            let close = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(26.0, 26.0));
-            p.rect_filled(close, CornerRadius::same(4), Color32::from_rgb(90, 30, 30));
-            p.text(close.center(), Align2::CENTER_CENTER, "X", FontId::proportional(13.0), Color32::WHITE);
-            if response.clicked() {
-                let at = response.interact_pointer_pos().unwrap_or(rect.center());
-                if close.expand(4.0).contains(at) {
-                    self.pending.push(HudOut::Net(NetCommand::TargetCancel));
-                } else {
-                    self.pending.push(HudOut::Act(id));
-                }
+            if square_button(ui, info, Glyph::Info, self.target_info, egui::Id::new("m_target_info")).clicked() {
+                self.target_info = !self.target_info;
+            }
+            if square_button(ui, close, Glyph::Close, false, egui::Id::new("m_target_close")).clicked() {
+                self.pending.push(HudOut::Net(NetCommand::TargetCancel));
+            }
+            // Tapping the name or the bar acts on the target (talk, attack).
+            if ui.interact(body, egui::Id::new("m_target_body"), Sense::click()).clicked() {
+                self.pending.push(HudOut::Act(id));
             }
         });
     }
 
     fn radar(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(me) = view.world.me.as_ref() else { return };
-        let size = 112.0;
-        let pos = pos2(screen.right() - size - 6.0, 6.0);
+        let size = MAP_SIZE;
+        let pos = pos2(screen.right() - size - 8.0, 8.0);
         egui::Area::new(egui::Id::new("m_radar")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(size, size + 16.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size + 14.0), Sense::hover());
             let map = Rect::from_min_size(rect.min, vec2(size, size));
-            let p = ui.painter();
-            let center = map.center();
-            let radius = size / 2.0;
-            p.circle(center, radius, Color32::from_rgba_premultiplied(10, 20, 18, 190), Stroke::new(1.5, EDGE));
-            p.text(center - vec2(0.0, radius - 7.0), Align2::CENTER_CENTER, "N", FontId::proportional(9.0), GOLD);
+            gold_frame(ui.painter(), map);
+            let field = map.shrink(5.0);
+            let p = ui.painter().with_clip_rect(field);
+            p.rect_filled(field, CornerRadius::same(3), Color32::from_rgba_premultiplied(16, 26, 22, 220));
+            // A faint grid, one line per quarter of the range.
+            for k in 1..4 {
+                let f = k as f32 / 4.0;
+                let stroke = Stroke::new(1.0, Color32::from_rgba_premultiplied(60, 80, 70, 120));
+                p.line_segment([pos2(field.left() + field.width() * f, field.top()), pos2(field.left() + field.width() * f, field.bottom())], stroke);
+                p.line_segment([pos2(field.left(), field.top() + field.height() * f), pos2(field.right(), field.top() + field.height() * f)], stroke);
+            }
+            let center = field.center();
+            let half = field.width() / 2.0;
             for entity in view.world.entities.values() {
                 if entity.object_id == me.object_id {
                     continue;
                 }
-                let d = vec2(entity.position.x - me.position.x, entity.position.y - me.position.y) / self.radar_range * radius;
-                if d.length() > radius - 3.0 {
+                let d = vec2(entity.position.x - me.position.x, entity.position.y - me.position.y) / self.radar_range * half;
+                if d.x.abs() > half || d.y.abs() > half {
                     continue;
                 }
                 let color = match &entity.kind {
-                    EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(230, 70, 60),
-                    EntityKind::Npc { .. } => Color32::from_rgb(90, 220, 110),
-                    EntityKind::Player { .. } => Color32::from_rgb(90, 160, 255),
-                    EntityKind::Item { .. } => Color32::from_rgb(240, 220, 80),
+                    EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(235, 80, 65),
+                    EntityKind::Npc { .. } => Color32::from_rgb(110, 225, 120),
+                    EntityKind::Player { .. } => Color32::from_rgb(110, 170, 255),
+                    EntityKind::Item { .. } => Color32::from_rgb(245, 220, 90),
                 };
                 let r = if view.world.target == Some(entity.object_id) { 4.0 } else { 2.5 };
                 p.circle_filled(center + d, r, color);
             }
-            p.circle_filled(center, 3.5, Color32::WHITE);
-            let coords = format!("{:.0}, {:.0}, {:.0}", me.position.x, me.position.y, me.position.z);
-            p.text(pos2(center.x, map.bottom() + 8.0), Align2::CENTER_CENTER, coords, FontId::proportional(9.0), Color32::from_gray(220));
-        });
-        let zoom_pos = pos2(screen.right() - size - 6.0 - 30.0, 10.0);
-        egui::Area::new(egui::Id::new("m_radar_zoom")).fixed_pos(zoom_pos).order(egui::Order::Middle).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
-            if small_button(ui, "+", vec2(26.0, 26.0)) {
+            // The player, as an arrow along the camera-free heading north-up.
+            p.circle_filled(center, 4.0, Color32::WHITE);
+            p.circle_stroke(center, 6.5, Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 120)));
+            ui.painter().text(map.left_top() + vec2(9.0, 8.0), Align2::LEFT_TOP, "N", FontId::proportional(10.0), Color32::from_rgb(235, 90, 80));
+            let coords = format!("{:.0}, {:.0}", me.position.x, me.position.y);
+            ui.painter().text(pos2(map.center().x, map.bottom() + 7.0), Align2::CENTER_CENTER, coords, FontId::proportional(9.0), Color32::from_gray(215));
+            let plus = Rect::from_min_size(pos2(map.right() - 30.0, map.top() + 8.0), vec2(24.0, 24.0));
+            let minus = plus.translate(vec2(0.0, 28.0));
+            if square_button(ui, plus, Glyph::Plus, false, egui::Id::new("m_zoom_in")).clicked() {
                 self.radar_range = (self.radar_range / 1.6).max(500.0);
             }
-            if small_button(ui, "-", vec2(26.0, 26.0)) {
+            if square_button(ui, minus, Glyph::Minus, false, egui::Id::new("m_zoom_out")).clicked() {
                 self.radar_range = (self.radar_range * 1.6).min(12000.0);
+            }
+            let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
+            ui.painter().text(pos2(map.right(), map.bottom() + 20.0), Align2::RIGHT_TOP, build, FontId::proportional(8.0), Color32::from_gray(120));
+        });
+    }
+
+    /// Two columns of icon buttons left of the map, like the phone clients' corner menu.
+    fn menu_buttons(&mut self, ctx: &egui::Context, screen: Rect) {
+        let entries = [(Glyph::Bag, "Inventário", Panel::Inventory), (Glyph::Book, "Habilidades", Panel::Skills), (Glyph::Person, "Personagem", Panel::Character), (Glyph::Menu, "Menu", Panel::Menu)];
+        let (w, h, gap) = (56.0, 54.0, 5.0);
+        let x0 = screen.right() - MAP_SIZE - 8.0 - 8.0 - 2.0 * w - gap;
+        egui::Area::new(egui::Id::new("m_menu")).fixed_pos(pos2(x0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(2.0 * w + gap, 2.0 * h + gap), Sense::hover());
+            for (i, (glyph, label, panel)) in entries.into_iter().enumerate() {
+                let rect = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (h + gap)), vec2(w, h));
+                let response = ui.interact(rect, egui::Id::new(("m_menu", i)), Sense::click());
+                let p = ui.painter();
+                let active = self.panel == panel || response.is_pointer_button_down_on();
+                p.rect(rect, CornerRadius::same(6), if active { Color32::from_rgb(70, 56, 32) } else { PANEL }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                draw_glyph(p, glyph, pos2(rect.center().x, rect.top() + 20.0), 13.0, GOLD);
+                p.text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, label, FontId::proportional(9.0), Color32::from_rgb(235, 225, 200));
+                if response.clicked() {
+                    self.toggle(panel);
+                }
             }
         });
     }
 
-    fn menu_buttons(&mut self, ctx: &egui::Context, screen: Rect) {
-        let labels = [("Inventário", Panel::Inventory), ("Habilidades", Panel::Skills), ("Personagem", Panel::Character), ("Menu", Panel::Menu)];
-        let width = 58.0;
-        let total = labels.len() as f32 * (width + 4.0);
-        let right = screen.right() - 112.0 - 6.0 - 36.0;
-        let pos = pos2(right - total, 6.0);
-        egui::Area::new(egui::Id::new("m_menu")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                for (label, panel) in labels {
-                    let selected = self.panel == panel;
-                    if menu_button(ui, label, vec2(width, 34.0), selected) {
-                        self.toggle(panel);
+    /// The shortcut slots of the shown page in two arcs around the attack button, as on the
+    /// phone clients: tap to use, hold to remove.
+    fn skill_wheel(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let center = wheel_center(screen);
+        let shortcuts = page_shortcuts(view.world, self.page);
+        let fallback: Vec<Shortcut> = if view.world.shortcuts.is_empty() { auto_shortcuts(view.world) } else { Vec::new() };
+        for (index, slot_center) in wheel_slots(center).into_iter().enumerate() {
+            let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
+            let rect = Rect::from_center_size(slot_center, vec2(SLOT_R * 2.0, SLOT_R * 2.0));
+            egui::Area::new(egui::Id::new(("m_slot", index))).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
+                let pressed = response.is_pointer_button_down_on();
+                let c = rect.center();
+                let icon = content.and_then(|shortcut| self.shortcut_icon(view, shortcut.kind));
+                let p = ui.painter();
+                p.circle_filled(c, SLOT_R, Color32::from_rgba_premultiplied(10, 10, 14, 210));
+                match (content, icon) {
+                    (Some(_), Some(texture)) => {
+                        let tint = if pressed { Color32::from_gray(140) } else { Color32::WHITE };
+                        let mut mesh = egui::Mesh::with_texture(texture);
+                        add_disc(&mut mesh, c, SLOT_R - 2.0, tint);
+                        p.add(mesh);
                     }
+                    (Some(shortcut), None) => {
+                        let (label, color) = shortcut_label(view, shortcut.kind);
+                        p.text(c, Align2::CENTER_CENTER, wrap_label(&label, 7, 3), FontId::proportional(8.0), color);
+                    }
+                    (None, _) => {
+                        p.text(c, Align2::CENTER_CENTER, "+", FontId::proportional(16.0), Color32::from_gray(95));
+                    }
+                }
+                p.circle_stroke(c, SLOT_R - 0.5, Stroke::new(if pressed { 2.5 } else { 1.5 }, if pressed { Color32::WHITE } else { EDGE }));
+                if let Some(ShortcutKind::Item { object_id }) = content.map(|s| s.kind)
+                    && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id).filter(|i| i.count > 1)
+                {
+                    outlined_text(p, pos2(c.x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, &item.count.to_string(), 9.5);
+                }
+                match content {
+                    Some(shortcut) => {
+                        if response.clicked()
+                            && let Some(command) = shortcut_command(shortcut.kind, self.ctrl, self.shift)
+                        {
+                            self.pending.push(HudOut::Net(command));
+                        }
+                        if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
+                            self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + index as i32 }));
+                        }
+                    }
+                    None => {
+                        if response.clicked() {
+                            self.panel = Panel::Skills;
+                        }
+                    }
+                }
+            });
+        }
+        // The attack button, big and red, at the centre of the arcs.
+        let rect = Rect::from_center_size(center, vec2(ATTACK_R * 2.0, ATTACK_R * 2.0));
+        egui::Area::new(egui::Id::new("m_attack")).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
+            let pressed = response.is_pointer_button_down_on();
+            let p = ui.painter();
+            let c = rect.center();
+            p.circle_filled(c, ATTACK_R, if pressed { Color32::from_rgb(150, 30, 25) } else { Color32::from_rgb(185, 42, 34) });
+            p.circle_filled(c - vec2(0.0, ATTACK_R * 0.3), ATTACK_R * 0.6, Color32::from_rgba_unmultiplied(255, 150, 130, 30));
+            p.circle_stroke(c, ATTACK_R - 1.0, Stroke::new(2.5, Color32::from_rgb(240, 190, 150)));
+            p.text(c, Align2::CENTER_CENTER, "Atacar", FontId::proportional(16.0), Color32::WHITE);
+            if response.clicked() {
+                self.pending.push(HudOut::Button(crate::touch_hud::Button::Attack));
+            }
+        });
+    }
+
+    /// Page switch, pick up, next target and the CTRL / SHIFT toggles, along the bottom.
+    fn action_row(&mut self, ctx: &egui::Context, screen: Rect) {
+        let (w, h, gap) = (60.0, 36.0, 5.0);
+        let right = wheel_center(screen).x - WHEEL_OUTER - SLOT_R - 10.0;
+        let total = 3.0 * 32.0 + 4.0 * (w + gap);
+        let pos = pos2(right - total, screen.bottom() - h - 8.0);
+        egui::Area::new(egui::Id::new("m_actions")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+            ui.horizontal(|ui| {
+                if glyph_button(ui, Glyph::Left, vec2(30.0, h)) {
+                    self.page = (self.page + SHORTCUT_PAGES - 1) % SHORTCUT_PAGES;
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(26.0, h), Sense::hover());
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("{}", self.page + 1), FontId::proportional(16.0), GOLD);
+                if glyph_button(ui, Glyph::Right, vec2(30.0, h)) {
+                    self.page = (self.page + 1) % SHORTCUT_PAGES;
+                }
+                if text_button(ui, "Pegar", vec2(w, h), false, Color32::from_rgb(40, 90, 55)) {
+                    self.pending.push(HudOut::Button(crate::touch_hud::Button::Pickup));
+                }
+                if text_button(ui, "Alvo", vec2(w, h), false, Color32::from_rgb(35, 60, 110)) {
+                    self.pending.push(HudOut::Button(crate::touch_hud::Button::Target));
+                }
+                if text_button(ui, "CTRL", vec2(w, h), self.ctrl, PANEL) {
+                    self.ctrl = !self.ctrl;
+                }
+                if text_button(ui, "SHIFT", vec2(w, h), self.shift, PANEL) {
+                    self.shift = !self.shift;
                 }
             });
         });
     }
 
-    /// The shortcut grid: one page of the shortcuts the server keeps (the PC client's bar), 2 rows
-    /// of 6 big buttons left of the attack buttons. Tapping uses it; holding removes it.
-    fn skill_bar(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let slot = 50.0;
-        let gap = 5.0;
-        let columns = SKILL_SLOTS / 2;
-        let width = columns as f32 * (slot + gap);
-        let right = screen.right() - 240.0;
-        let pos = pos2((right - width).max(260.0), screen.bottom() - 2.0 * (slot + gap) - 4.0);
-        let shortcuts = page_shortcuts(view.world, self.page);
-        let fallback: Vec<Shortcut> = if view.world.shortcuts.is_empty() { auto_shortcuts(view.world) } else { Vec::new() };
-        egui::Area::new(egui::Id::new("m_skillbar")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            for row in 0..2 {
-                ui.horizontal(|ui| {
-                    for column in 0..columns {
-                        let index = row * columns + column;
-                        let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
-                        let (rect, response) = ui.allocate_exact_size(vec2(slot, slot), Sense::click());
-                        let p = ui.painter();
-                        let pressed = response.is_pointer_button_down_on();
-                        let fill = if pressed { Color32::from_rgb(110, 85, 40) } else { PANEL };
-                        p.rect(rect, CornerRadius::same(10), fill, Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
-                        match content {
-                            Some(shortcut) => {
-                                let (label, color) = shortcut_label(view, shortcut.kind);
-                                match self.shortcut_icon(view, shortcut.kind) {
-                                    Some(texture) => {
-                                        let inner = rect.shrink(3.0);
-                                        ui.painter().image(texture, inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if pressed { Color32::from_gray(150) } else { Color32::WHITE });
-                                        if let ShortcutKind::Item { object_id } = shortcut.kind
-                                            && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id).filter(|i| i.count > 1)
-                                        {
-                                            let at = inner.right_bottom() - vec2(2.0, 1.0);
-                                            ui.painter().text(at + vec2(1.0, 1.0), Align2::RIGHT_BOTTOM, item.count.to_string(), FontId::proportional(10.0), Color32::BLACK);
-                                            ui.painter().text(at, Align2::RIGHT_BOTTOM, item.count.to_string(), FontId::proportional(10.0), Color32::WHITE);
-                                        }
-                                    }
-                                    None => {
-                                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, wrap_label(&label, 9, 3), FontId::proportional(9.5), color);
-                                    }
-                                }
-                                if response.clicked() {
-                                    if let Some(command) = shortcut_command(shortcut.kind) {
-                                        self.pending.push(HudOut::Net(command));
-                                    }
-                                }
-                                if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
-                                    self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + index as i32 }));
-                                }
-                            }
-                            None => {
-                                p.text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(18.0), Color32::from_gray(110));
-                                if response.clicked() {
-                                    self.panel = Panel::Skills;
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        // Page switch, left of the grid.
-        egui::Area::new(egui::Id::new("m_pages")).fixed_pos(pos - vec2(40.0, 0.0)).order(egui::Order::Middle).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
-            if arrow_button(ui, true) {
-                self.page = (self.page + SHORTCUT_PAGES - 1) % SHORTCUT_PAGES;
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("{}", self.page + 1), FontId::proportional(15.0), GOLD);
-            if arrow_button(ui, false) {
-                self.page = (self.page + 1) % SHORTCUT_PAGES;
-            }
-        });
-    }
-
-    /// Active buffs under the status panel, with the time left.
+    /// Active buffs under the status panel: the icon with the time left under it.
     fn buffs(&mut self, ctx: &egui::Context, view: &MobileView) {
         if view.world.buffs.is_empty() {
             return;
         }
         let elapsed = view.world.buffs_at.map_or(0, |at| at.elapsed().as_secs() as i32);
-        egui::Area::new(egui::Id::new("m_buffs")).fixed_pos(pos2(6.0, 84.0)).order(egui::Order::Middle).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-            ui.set_max_width(320.0);
+        egui::Area::new(egui::Id::new("m_buffs")).fixed_pos(pos2(8.0, 8.0 + STATUS_H + 4.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.set_max_width(STATUS_W);
             ui.horizontal_wrapped(|ui| {
                 for buff in &view.world.buffs {
                     let name = skill_name(view.tables, buff.skill_id, i32::from(buff.level));
                     let left = if buff.duration < 0 { String::new() } else { format_time((buff.duration - elapsed).max(0)) };
                     let icon = self.icon(skill_icon_name(view.tables, buff.skill_id, i32::from(buff.level)));
-                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 38.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(27.0, 27.0), Sense::hover());
                     let p = ui.painter();
-                    let square = Rect::from_min_size(rect.min, vec2(28.0, 28.0));
                     match icon {
                         Some(texture) => {
-                            p.image(texture, square, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
                         None => {
-                            p.rect_filled(square, CornerRadius::same(3), Color32::from_rgba_premultiplied(20, 30, 50, 200));
-                            p.text(square.center(), Align2::CENTER_CENTER, short(&name, 4), FontId::proportional(7.0), Color32::WHITE);
+                            p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgba_premultiplied(20, 30, 50, 200));
+                            p.text(rect.center(), Align2::CENTER_CENTER, short(&name, 4), FontId::proportional(7.0), Color32::WHITE);
                         }
                     }
-                    p.text(rect.center_bottom() + vec2(0.0, 1.0), Align2::CENTER_BOTTOM, left, FontId::proportional(8.0), GOLD);
+                    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_premultiplied(0, 0, 0, 200)), egui::StrokeKind::Inside);
+                    outlined_text(p, pos2(rect.center().x, rect.bottom() + 1.0), Align2::CENTER_BOTTOM, &left, 8.0);
                 }
             });
         });
     }
 
+    /// Chat at the bottom left: channel tabs, the last lines in their channel's colour, and the
+    /// input, which says on the tab's channel.
     fn chat_box(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        // Bottom-left, like the phone clients: the lines, with the Chat button under them.
-        let pos = pos2(6.0, screen.bottom() - (12.0 * 5.0 + 8.0) - 32.0);
+        const TABS: [(&str, Option<i32>); 4] = [("Todos", None), ("Comércio", Some(8)), ("Grupo", Some(3)), ("Clã", Some(4))];
+        let width = CHAT_W;
+        let lines_shown = 5;
+        let line_h = 13.0;
+        let height = 20.0 + lines_shown as f32 * line_h + 8.0 + 30.0;
+        let pos = pos2(8.0, screen.bottom() - height - 6.0);
         egui::Area::new(egui::Id::new("m_chat")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
-            let width = 240.0;
-            let lines: Vec<String> = view.chat.iter().rev().filter_map(|line| chat_text(line)).take(5).collect();
-            let height = 12.0 * 5.0 + 8.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height - 30.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(0, 0, 0, 110));
-            for (i, line) in lines.iter().rev().enumerate() {
-                p.text(rect.min + vec2(5.0, 4.0 + i as f32 * 12.0), Align2::LEFT_TOP, short(line, 46), FontId::proportional(10.0), Color32::from_gray(235));
+            p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgba_premultiplied(0, 0, 0, 120));
+            let tab_w = width / TABS.len() as f32;
+            for (i, (label, _)) in TABS.iter().enumerate() {
+                let tab = Rect::from_min_size(rect.min + vec2(i as f32 * tab_w, 0.0), vec2(tab_w, 18.0));
+                let selected = self.chat_tab == i;
+                if selected {
+                    ui.painter().rect_filled(tab, CornerRadius::same(4), Color32::from_rgba_premultiplied(90, 72, 40, 170));
+                }
+                ui.painter().text(tab.center(), Align2::CENTER_CENTER, *label, FontId::proportional(10.0), if selected { GOLD } else { Color32::from_gray(170) });
+                if ui.interact(tab, egui::Id::new(("m_chat_tab", i)), Sense::click()).clicked() {
+                    self.chat_tab = i;
+                }
             }
+            let filter = TABS[self.chat_tab].1;
+            let lines: Vec<(String, Color32)> = view
+                .chat
+                .iter()
+                .rev()
+                .filter(|line| filter.is_none_or(|kind| line.kind == kind))
+                .filter_map(|line| chat_text(line).map(|text| (text, chat_color(line))))
+                .take(lines_shown)
+                .collect();
+            let p = ui.painter().with_clip_rect(rect);
+            for (i, (line, color)) in lines.iter().rev().enumerate() {
+                p.text(rect.min + vec2(6.0, 22.0 + i as f32 * line_h), Align2::LEFT_TOP, short(line, 50), FontId::proportional(10.5), *color);
+            }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if self.chat_open {
-                    let edit = ui.add(egui::TextEdit::singleline(&mut self.chat_text).desired_width(width - 90.0).hint_text("mensagem"));
+                    let edit = ui.add(egui::TextEdit::singleline(&mut self.chat_text).desired_width(width - 100.0).hint_text("mensagem"));
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if small_button(ui, "Enviar", vec2(48.0, 24.0)) || enter {
+                    if text_button(ui, "Enviar", vec2(52.0, 26.0), false, PANEL) || enter {
                         let text = std::mem::take(&mut self.chat_text);
                         if !text.trim().is_empty() {
-                            self.pending.push(HudOut::Net(NetCommand::Say { text, kind: 0, target: String::new() }));
+                            let kind = TABS[self.chat_tab].1.unwrap_or(0);
+                            self.pending.push(HudOut::Net(NetCommand::Say { text, kind, target: String::new() }));
                         }
                     }
-                    if small_button(ui, "X", vec2(26.0, 24.0)) {
+                    if glyph_button(ui, Glyph::Close, vec2(30.0, 26.0)) {
                         self.chat_open = false;
                     }
-                } else if small_button(ui, "Chat", vec2(54.0, 24.0)) {
+                } else if text_button(ui, "Chat", vec2(64.0, 26.0), false, PANEL) {
                     self.chat_open = true;
                 }
             });
         });
     }
 
-    fn window<'a>(title: &'a str, screen: Rect, open: &'a mut bool) -> egui::Window<'a> {
-        let width = (screen.width() * 0.5).clamp(260.0, 460.0);
-        egui::Window::new(title)
-            .open(open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(vec2(width, (screen.height() - 120.0).max(160.0)))
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 6.0))
+    /// A centred window with the gold frame and a big close button; returns true when closed.
+    fn framed_window(ctx: &egui::Context, id: &str, title: &str, screen: Rect, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        let width = (screen.width() * 0.52).clamp(280.0, 520.0);
+        let height = (screen.height() - 24.0).max(180.0);
+        let mut close = false;
+        egui::Area::new(egui::Id::new(id))
+            .fixed_pos(pos2(screen.center().x - width / 2.0, screen.top() + 12.0))
             .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::new().fill(Color32::from_rgba_premultiplied(16, 13, 10, 240)).inner_margin(egui::Margin::same(10));
+                let response = frame.show(ui, |ui| {
+                    ui.set_width(width - 20.0);
+                    ui.set_height(height - 20.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(title).size(16.0).color(GOLD).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if glyph_button(ui, Glyph::Close, vec2(40.0, 34.0)) {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add(egui::Separator::default().spacing(6.0));
+                    add(ui);
+                });
+                gold_outline(ui.painter(), response.response.rect);
+            });
+        close
     }
 
     fn inventory_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut open = true;
-        Self::window("Inventário", screen, &mut open).show(ctx, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
             let items = &view.world.inventory.items;
             ui.horizontal(|ui| {
                 for (i, label) in ["Tudo", "Equipado", "Consumíveis"].iter().enumerate() {
@@ -450,14 +567,13 @@ impl MobileHud {
                 }
             });
         });
-        if !open {
+        if closed {
             self.panel = Panel::None;
         }
     }
 
     fn skills_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut open = true;
-        Self::window("Habilidades", screen, &mut open).show(ctx, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_skills", "Habilidades", screen, |ui| {
             ui.label("Toque no nome para usar. ★ põe na barra de skills (segure o slot para tirar).");
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -487,14 +603,13 @@ impl MobileHud {
                 }
             });
         });
-        if !open {
+        if closed {
             self.panel = Panel::None;
         }
     }
 
     fn character_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut open = true;
-        Self::window("Personagem", screen, &mut open).show(ctx, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_character", "Personagem", screen, |ui| {
             let s = &view.world.stats;
             if let Some(me) = view.world.me.as_ref() {
                 ui.label(egui::RichText::new(format!("{}  —  nível {}", me.name, me.level)).color(GOLD).size(15.0));
@@ -523,14 +638,13 @@ impl MobileHud {
                 }
             });
         });
-        if !open {
+        if closed {
             self.panel = Panel::None;
         }
     }
 
     fn menu_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut open = true;
-        Self::window("Menu", screen, &mut open).show(ctx, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
             let sitting = view.world.me.as_ref().is_some_and(|me| me.sitting);
             let wide = |ui: &mut egui::Ui, label: &str| ui.add_sized([ui.available_width(), 36.0], egui::Button::new(egui::RichText::new(label).size(14.0))).clicked();
             if wide(ui, if sitting { "Levantar" } else { "Sentar" }) {
@@ -559,7 +673,7 @@ impl MobileHud {
                 self.panel = Panel::None;
             }
         });
-        if !open {
+        if closed {
             self.panel = Panel::None;
         }
     }
@@ -570,8 +684,12 @@ impl MobileHud {
         let title = view.world.entity(html.npc_object_id).map(|e| entity_name(e, view.tables)).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into());
         let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
         let nodes = self.dialog.nodes(&html.html, &sysstring).to_vec();
-        let width = (screen.width() * 0.36).clamp(260.0, 380.0);
-        let max_height = screen.height() - 100.0;
+        // Sits between the status panel and the menu, under the target, so
+        // the HP bars and buffs stay visible and the action row stays free.
+        let left = screen.left() + STATUS_W + 14.0;
+        let width = (screen.width() * 0.36).clamp(260.0, 380.0).min(screen.right() - 12.0 - WHEEL_OUTER - 2.0 * ATTACK_R - left);
+        let top = screen.top() + 72.0;
+        let max_height = screen.bottom() - 52.0 - top - 16.0;
         let frame = egui::Frame::new()
             .fill(Color32::from_rgba_premultiplied(18, 14, 10, 236))
             .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
@@ -580,7 +698,7 @@ impl MobileHud {
         let mut close = false;
         let mut clicked = None;
         egui::Area::new(egui::Id::new("m_html"))
-            .fixed_pos(pos2(screen.left() + 6.0, screen.top() + 88.0))
+            .fixed_pos(pos2(left, top))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
@@ -588,8 +706,7 @@ impl MobileHud {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&title).size(14.0).color(GOLD).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let x = egui::Button::new(egui::RichText::new("X").size(13.0).color(Color32::WHITE)).fill(Color32::from_rgb(110, 35, 30)).min_size(vec2(28.0, 24.0));
-                            if ui.add(x).clicked() {
+                            if glyph_button(ui, Glyph::Close, vec2(38.0, 32.0)) {
                                 close = true;
                             }
                         });
@@ -663,11 +780,11 @@ fn auto_shortcuts(world: &World) -> Vec<Shortcut> {
         .collect()
 }
 
-fn shortcut_command(kind: ShortcutKind) -> Option<NetCommand> {
+fn shortcut_command(kind: ShortcutKind, ctrl: bool, shift: bool) -> Option<NetCommand> {
     match kind {
-        ShortcutKind::Skill { skill_id, .. } => Some(NetCommand::UseSkill { skill_id, ctrl: false, shift: false }),
-        ShortcutKind::Item { object_id } => Some(NetCommand::UseItem { object_id, ctrl: false }),
-        ShortcutKind::Action { id } => Some(NetCommand::UseAction { id, ctrl: false, shift: false }),
+        ShortcutKind::Skill { skill_id, .. } => Some(NetCommand::UseSkill { skill_id, ctrl, shift }),
+        ShortcutKind::Item { object_id } => Some(NetCommand::UseItem { object_id, ctrl }),
+        ShortcutKind::Action { id } => Some(NetCommand::UseAction { id, ctrl, shift }),
         _ => None,
     }
 }
@@ -754,6 +871,193 @@ fn icon_box(ui: &mut egui::Ui, icon: Option<egui::TextureId>, size: f32) {
     }
 }
 
+const STATUS_W: f32 = 240.0;
+const STATUS_H: f32 = 96.0;
+const MAP_SIZE: f32 = 126.0;
+const SLOT_R: f32 = 23.0;
+const ATTACK_R: f32 = 40.0;
+const WHEEL_INNER: f32 = 98.0;
+const WHEEL_OUTER: f32 = 152.0;
+const CHAT_W: f32 = 280.0;
+
+fn wheel_center(screen: Rect) -> Pos2 {
+    pos2(screen.right() - 12.0 - ATTACK_R, screen.bottom() - 12.0 - ATTACK_R)
+}
+
+/// The ten shortcut slots: four on the inner arc and six on the outer one, from the left up.
+fn wheel_slots(center: Pos2) -> Vec<Pos2> {
+    let at = |distance: f32, degrees: f32| {
+        let a = degrees.to_radians();
+        center + vec2(a.cos() * distance, -a.sin() * distance)
+    };
+    let mut slots: Vec<Pos2> = [180.0, 150.0, 120.0, 90.0].iter().map(|d| at(WHEEL_INNER, *d)).collect();
+    slots.extend([180.0, 162.0, 144.0, 126.0, 108.0, 90.0].iter().map(|d| at(WHEEL_OUTER, *d)));
+    slots
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glyph {
+    Close,
+    Info,
+    Plus,
+    Minus,
+    Left,
+    Right,
+    Bag,
+    Book,
+    Person,
+    Menu,
+}
+
+/// Line drawings, since the font has no icon glyphs.
+fn draw_glyph(p: &egui::Painter, glyph: Glyph, c: Pos2, r: f32, color: Color32) {
+    let stroke = Stroke::new((r * 0.2).max(2.0), color);
+    match glyph {
+        Glyph::Close => {
+            p.line_segment([c + vec2(-r, -r) * 0.6, c + vec2(r, r) * 0.6], stroke);
+            p.line_segment([c + vec2(r, -r) * 0.6, c + vec2(-r, r) * 0.6], stroke);
+        }
+        Glyph::Info => {
+            p.circle_filled(c - vec2(0.0, r * 0.55), r * 0.14, color);
+            p.line_segment([c - vec2(0.0, r * 0.2), c + vec2(0.0, r * 0.65)], stroke);
+        }
+        Glyph::Plus => {
+            p.line_segment([c - vec2(r * 0.55, 0.0), c + vec2(r * 0.55, 0.0)], stroke);
+            p.line_segment([c - vec2(0.0, r * 0.55), c + vec2(0.0, r * 0.55)], stroke);
+        }
+        Glyph::Minus => {
+            p.line_segment([c - vec2(r * 0.55, 0.0), c + vec2(r * 0.55, 0.0)], stroke);
+        }
+        Glyph::Left | Glyph::Right => {
+            let s = if glyph == Glyph::Left { -1.0 } else { 1.0 };
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(s * r * 0.5, 0.0), c + vec2(-s * r * 0.35, -r * 0.55), c + vec2(-s * r * 0.35, r * 0.55)], color, Stroke::NONE));
+        }
+        Glyph::Bag => {
+            let body = Rect::from_center_size(c + vec2(0.0, r * 0.25), vec2(r * 1.5, r * 1.15));
+            p.rect_stroke(body, CornerRadius::same(3), Stroke::new(2.0, color), egui::StrokeKind::Middle);
+            p.circle_stroke(c - vec2(0.0, r * 0.45), r * 0.38, Stroke::new(2.0, color));
+        }
+        Glyph::Book => {
+            let thin = Stroke::new(2.0, color);
+            p.line_segment([c + vec2(0.0, -r * 0.6), c + vec2(0.0, r * 0.7)], thin);
+            for s in [-1.0, 1.0] {
+                p.line_segment([c + vec2(0.0, -r * 0.6), c + vec2(s * r * 0.9, -r * 0.75)], thin);
+                p.line_segment([c + vec2(s * r * 0.9, -r * 0.75), c + vec2(s * r * 0.9, r * 0.55)], thin);
+                p.line_segment([c + vec2(s * r * 0.9, r * 0.55), c + vec2(0.0, r * 0.7)], thin);
+            }
+        }
+        Glyph::Person => {
+            p.circle_stroke(c - vec2(0.0, r * 0.45), r * 0.36, Stroke::new(2.0, color));
+            let shoulders = egui::epaint::CubicBezierShape::from_points_stroke(
+                [c + vec2(-r * 0.85, r * 0.8), c + vec2(-r * 0.8, -r * 0.05), c + vec2(r * 0.8, -r * 0.05), c + vec2(r * 0.85, r * 0.8)],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(2.0, color),
+            );
+            p.add(shoulders);
+        }
+        Glyph::Menu => {
+            for k in [-0.5, 0.0, 0.5] {
+                p.line_segment([c + vec2(-r * 0.75, r * k), c + vec2(r * 0.75, r * k)], Stroke::new(2.0, color));
+            }
+        }
+    }
+}
+
+/// The panel look: dark fill, a thin gold border and gold corner brackets.
+fn gold_frame(p: &egui::Painter, rect: Rect) {
+    p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(14, 12, 10, 215));
+    gold_outline(p, rect);
+}
+
+fn gold_outline(p: &egui::Painter, rect: Rect) {
+    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(120, 98, 60)), egui::StrokeKind::Inside);
+    let gold = Stroke::new(2.0, Color32::from_rgb(214, 180, 110));
+    let l = 10.0;
+    for (corner, dx, dy) in [(rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0), (rect.left_bottom(), 1.0, -1.0), (rect.right_bottom(), -1.0, -1.0)] {
+        let c = corner + vec2(dx * 2.0, dy * 2.0);
+        p.line_segment([c, c + vec2(dx * l, 0.0)], gold);
+        p.line_segment([c, c + vec2(0.0, dy * l)], gold);
+        p.circle_filled(c + vec2(dx * 2.5, dy * 2.5), 1.5, Color32::from_rgb(214, 180, 110));
+    }
+}
+
+/// A square framed button at a fixed place (the target's i and ×, the map's + and −).
+fn square_button(ui: &mut egui::Ui, rect: Rect, glyph: Glyph, on: bool, id: egui::Id) -> egui::Response {
+    let response = ui.interact(rect, id, Sense::click());
+    paint_square(ui.painter(), rect, glyph, on || response.is_pointer_button_down_on());
+    response
+}
+
+fn paint_square(p: &egui::Painter, rect: Rect, glyph: Glyph, lit: bool) {
+    let fill = match (glyph, lit) {
+        (Glyph::Close, true) => Color32::from_rgb(150, 45, 35),
+        (Glyph::Close, false) => Color32::from_rgb(105, 32, 26),
+        (_, true) => Color32::from_rgb(80, 64, 36),
+        (_, false) => Color32::from_rgba_premultiplied(22, 19, 14, 230),
+    };
+    p.rect(rect, CornerRadius::same(4), fill, Stroke::new(1.5, Color32::from_rgb(190, 160, 100)), egui::StrokeKind::Inside);
+    draw_glyph(p, glyph, rect.center(), rect.width().min(rect.height()) * 0.38, Color32::WHITE);
+}
+
+fn glyph_button(ui: &mut egui::Ui, glyph: Glyph, size: Vec2) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    paint_square(ui.painter(), rect, glyph, response.is_pointer_button_down_on());
+    response.clicked()
+}
+
+fn text_button(ui: &mut egui::Ui, label: &str, size: Vec2, on: bool, fill: Color32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let pressed = response.is_pointer_button_down_on();
+    let p = ui.painter();
+    let fill = if on { Color32::from_rgb(150, 115, 50) } else if pressed { Color32::from_rgb(80, 64, 36) } else { fill };
+    p.rect(rect, CornerRadius::same(5), fill, Stroke::new(1.5, if on { Color32::from_rgb(255, 225, 150) } else { EDGE }), egui::StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), if on { Color32::BLACK } else { Color32::from_rgb(240, 230, 210) });
+    response.clicked()
+}
+
+/// A textured disc, for round skill icons.
+fn add_disc(mesh: &mut egui::Mesh, center: Pos2, radius: f32, tint: Color32) {
+    const SEGMENTS: u32 = 28;
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: pos2(0.5, 0.5), color: tint });
+    for i in 0..=SEGMENTS {
+        let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+        let (sin, cos) = a.sin_cos();
+        mesh.vertices.push(egui::epaint::Vertex { pos: center + vec2(cos, sin) * radius, uv: pos2(0.5 + cos * 0.5, 0.5 + sin * 0.5), color: tint });
+    }
+    for i in 0..SEGMENTS {
+        mesh.indices.extend([base, base + 1 + i, base + 2 + i]);
+    }
+}
+
+fn outlined_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32) {
+    for d in [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0)] {
+        p.text(at + d, align, text, FontId::proportional(size), Color32::BLACK);
+    }
+    p.text(at, align, text, FontId::proportional(size), Color32::WHITE);
+}
+
+/// Chat colours by channel, close to the PC client's.
+fn chat_color(line: &ChatLine) -> Color32 {
+    if let Some(rgb) = line.color {
+        return Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    }
+    if line.system.is_some() || line.sender.is_empty() {
+        return Color32::from_rgb(200, 210, 170);
+    }
+    match line.kind {
+        1 => Color32::from_rgb(255, 150, 60),
+        2 => Color32::from_rgb(230, 120, 230),
+        3 => Color32::from_rgb(110, 230, 110),
+        4 => Color32::from_rgb(130, 180, 255),
+        8 => Color32::from_rgb(240, 150, 190),
+        9 => Color32::from_rgb(120, 230, 180),
+        10 | 18 => Color32::from_rgb(110, 220, 240),
+        _ => Color32::from_rgb(240, 236, 225),
+    }
+}
+
 fn draw_bar(p: &egui::Painter, r: Rect, value: Option<(i32, i32)>, color: Color32, label: &str) {
     p.rect_filled(r, CornerRadius::same(2), Color32::from_gray(28));
     let fraction = value.filter(|(_, max)| *max > 0).map_or(0.0, |(cur, max)| (cur as f32 / max as f32).clamp(0.0, 1.0));
@@ -764,30 +1068,8 @@ fn draw_bar(p: &egui::Painter, r: Rect, value: Option<(i32, i32)>, color: Color3
     }
 }
 
-/// A button with a drawn triangle (the font has no arrow glyphs).
-fn arrow_button(ui: &mut egui::Ui, up: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
-    let p = ui.painter();
-    let fill = if response.is_pointer_button_down_on() { Color32::from_rgb(80, 66, 38) } else { PANEL };
-    p.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-    let c = rect.center();
-    let (tip, base) = if up { (c.y - 6.0, c.y + 5.0) } else { (c.y + 6.0, c.y - 5.0) };
-    p.add(egui::Shape::convex_polygon(vec![pos2(c.x, tip), pos2(c.x + 8.0, base), pos2(c.x - 8.0, base)], GOLD, Stroke::NONE));
-    response.clicked()
-}
 
-fn small_button(ui: &mut egui::Ui, label: &str, size: Vec2) -> bool {
-    ui.add_sized(size, egui::Button::new(egui::RichText::new(label).size(12.0))).clicked()
-}
 
-fn menu_button(ui: &mut egui::Ui, label: &str, size: Vec2, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter();
-    let fill = if selected || response.is_pointer_button_down_on() { Color32::from_rgb(80, 66, 38) } else { PANEL };
-    p.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(9.5), GOLD);
-    response.clicked()
-}
 
 fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -905,6 +1187,12 @@ mod preview {
         world.entities.insert(7, npc);
         world.target = Some(7);
         world.skills = [(3, 5, false), (1177, 3, false), (141, 1, true)].map(|(id, level, passive)| SkillEntry { id, level, passive }).to_vec();
+        world.buffs = [1040, 1068, 1035, 1077, 1086, 1204, 1045, 1048, 1062, 1059, 1268, 1242].iter().map(|&skill_id| l2_net::game::packets::Buff { skill_id, level: 1, duration: 3480 }).collect();
+        world.buffs_at = Some(std::time::Instant::now());
+        world.shortcuts = [(0, 3), (1, 1177), (2, 255), (3, 260), (4, 994), (5, 190), (6, 121), (7, 312)]
+            .iter()
+            .map(|&(slot, skill_id)| l2_net::game::packets::Shortcut { slot, kind: l2_net::game::packets::ShortcutKind::Skill { skill_id, level: 1 }, character_type: 1 })
+            .collect();
         world.npc_html = std::env::var("HUD_PREVIEW_HTML").ok().map(|path| l2_net::game::packets::NpcHtmlMessage { npc_object_id: 7, html: std::fs::read_to_string(path).unwrap(), item_id: 0 });
         world
     }
@@ -985,6 +1273,14 @@ mod preview {
             client.tables().unwrap()
         });
         let root = std::env::var("HUD_PREVIEW_CLIENT").unwrap_or_default();
+        let line = |kind: i32, sender: &str, text: &str| ChatLine { kind, sender: sender.into(), text: text.into(), group: 0, color: None, system: None, tables: None };
+        let chat = vec![
+            line(0, "", "Welcome to Lineage II."),
+            line(0, "Armageddon", "vendo 1B adena"),
+            line(1, "Tyrok", "WTB spiritshots cheap"),
+            line(3, "Inacio", "vamos pra Dragon Valley?"),
+            line(4, "Clarice", "boa noite clã!"),
+        ];
         let mut hud = MobileHud::default();
         if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "skills") {
             hud.panel = Panel::Skills;
@@ -995,7 +1291,7 @@ mod preview {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), ..Default::default() };
             ctx.set_pixels_per_point(ppp);
             let mut output = ctx.run_ui(input, |ui| {
-                let view = MobileView { world: &world, tables: tables.as_ref(), chat: Vec::new(), client_root: std::path::Path::new(&root) };
+                let view = MobileView { world: &world, tables: tables.as_ref(), chat: chat.iter().collect(), client_root: std::path::Path::new(&root) };
                 hud.paint(ui.ctx(), &view);
             });
             if frame > 30 {
