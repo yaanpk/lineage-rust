@@ -654,3 +654,29 @@ mod tests {
         assert!(read_chargrp(&w.0, &names()).is_err());
     }
 }
+
+/// `ActionName_Classic`: per action the id, type, a byte category, the classes, the name, the
+/// icon and alternate icon (name indices), the description, two bytes and the command (an
+/// index too).
+pub fn read_actionname(body: &[u8], names: &[String]) -> Result<Vec<crate::actionname::Action>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let rows = r.u32()? as usize;
+    let mut out = Vec::with_capacity(rows.min(1 << 16));
+    for _ in 0..rows {
+        let id = r.u32()?;
+        let kind = r.i32()?;
+        let category = u32::from(r.u8()?);
+        let count = r.count()?;
+        let category2 = (0..count).map(|_| r.i32()).collect::<Result<Vec<_>, _>>()?;
+        let name = r.ascf()?;
+        let icon = names.read(&mut r)?;
+        let _icon_ex = r.u32()?;
+        let desc = r.ascf()?;
+        let _toggle_group = r.u8()?;
+        let _automatic = r.u8()?;
+        let cmd = names.read(&mut r)?;
+        out.push(crate::actionname::Action { id, kind, category, category2, cmd, icon, name, desc });
+    }
+    Ok(out)
+}

@@ -333,20 +333,33 @@ impl MobileHud {
 
     /// Two columns of icon buttons left of the map, like the phone clients' corner menu.
     fn menu_buttons(&mut self, ctx: &egui::Context, screen: Rect) {
-        let entries = [(Glyph::Bag, "Inventário", Panel::Inventory), (Glyph::Book, "Habilidades", Panel::Skills), (Glyph::Person, "Personagem", Panel::Character), (Glyph::Menu, "Menu", Panel::Menu)];
+        let entries = [
+            (Glyph::Bag, "Inventário", Panel::Inventory, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Inventory"),
+            (Glyph::Book, "Habilidades", Panel::Skills, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Skill"),
+            (Glyph::Person, "Personagem", Panel::Character, "L2UI_CT1.Icon.Icon_DF_MenuWnd_Character"),
+            (Glyph::Menu, "Menu", Panel::Menu, "L2UI_CT1.Icon.Icon_DF_MenuWnd_SystemMenu"),
+        ];
+        let textures: Vec<Option<egui::TextureId>> = entries.iter().map(|e| self.icon(Some(e.3.to_string()))).collect();
         let (w, h, gap) = (56.0, 54.0, 5.0);
         let x0 = screen.right() - MAP_SIZE - 8.0 - 8.0 - 2.0 * w - gap;
         let alpha_menu = self.layout.place(Elem::Menu).alpha;
         egui::Area::new(egui::Id::new("m_menu")).fixed_pos(pos2(x0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
             ui.multiply_opacity(alpha_menu);
             let (area, _) = ui.allocate_exact_size(vec2(2.0 * w + gap, 2.0 * h + gap), Sense::hover());
-            for (i, (glyph, label, panel)) in entries.into_iter().enumerate() {
+            for (i, (glyph, label, panel, _)) in entries.into_iter().enumerate() {
                 let rect = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (h + gap)), vec2(w, h));
                 let response = ui.interact(rect, egui::Id::new(("m_menu", i)), Sense::click());
                 let p = ui.painter();
                 let active = self.panel == panel || response.is_pointer_button_down_on();
                 p.rect(rect, CornerRadius::same(6), if active { Color32::from_rgb(70, 56, 32) } else { PANEL }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                draw_glyph(p, glyph, pos2(rect.center().x, rect.top() + 20.0), 13.0, GOLD);
+                match textures[i] {
+                    Some(texture) => {
+                        let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(32.0, 32.0));
+                        let tint = if active { Color32::from_gray(200) } else { Color32::WHITE };
+                        p.image(texture, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(MENU_ICON_UV, MENU_ICON_UV)), tint);
+                    }
+                    None => draw_glyph(p, glyph, pos2(rect.center().x, rect.top() + 20.0), 13.0, GOLD),
+                }
                 p.text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, label, FontId::proportional(9.0), Color32::from_rgb(235, 225, 200));
                 if response.clicked() {
                     self.toggle(panel);
@@ -416,16 +429,29 @@ impl MobileHud {
         // The attack button, big and red, at the centre of the arcs.
         let rect = Rect::from_center_size(center, vec2(ATTACK_R * 2.0, ATTACK_R * 2.0));
         let alpha_attack = self.layout.place(Elem::Attack).alpha;
+        let sword = self.icon(Some(ATTACK_ICON.to_string()));
         egui::Area::new(egui::Id::new("m_attack")).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
             ui.multiply_opacity(alpha_attack);
             let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
             let pressed = response.is_pointer_button_down_on();
             let p = ui.painter();
             let c = rect.center();
-            p.circle_filled(c, ATTACK_R, if pressed { Color32::from_rgb(150, 30, 25) } else { Color32::from_rgb(185, 42, 34) });
-            p.circle_filled(c - vec2(0.0, ATTACK_R * 0.3), ATTACK_R * 0.6, Color32::from_rgba_unmultiplied(255, 150, 130, 30));
-            p.circle_stroke(c, ATTACK_R - 1.0, Stroke::new(2.5, Color32::from_rgb(240, 190, 150)));
-            p.text(c, Align2::CENTER_CENTER, "Atacar", FontId::proportional(16.0), Color32::WHITE);
+            // The Actions window's sword (Alt+C), round, in a gold ring.
+            p.circle_filled(c, ATTACK_R, Color32::from_rgb(12, 18, 28));
+            match sword {
+                Some(texture) => {
+                    let tint = if pressed { Color32::from_gray(150) } else { Color32::WHITE };
+                    let mut mesh = egui::Mesh::with_texture(texture);
+                    add_disc(&mut mesh, c, ATTACK_R - 4.0, tint);
+                    p.add(mesh);
+                }
+                None => {
+                    p.circle_filled(c, ATTACK_R - 4.0, if pressed { Color32::from_rgb(150, 30, 25) } else { Color32::from_rgb(185, 42, 34) });
+                    p.text(c, Align2::CENTER_CENTER, "Atacar", FontId::proportional(16.0), Color32::WHITE);
+                }
+            }
+            p.circle_stroke(c, ATTACK_R - 2.0, Stroke::new(4.0, if pressed { Color32::WHITE } else { Color32::from_rgb(214, 178, 100) }));
+            p.circle_stroke(c, ATTACK_R - 0.5, Stroke::new(1.0, Color32::from_rgb(70, 52, 24)));
             if response.clicked() {
                 self.pending.push(HudOut::Button(crate::touch_hud::Button::Attack));
             }
@@ -434,7 +460,7 @@ impl MobileHud {
 
     /// Page switch, pick up, next target and the CTRL / SHIFT toggles, along the bottom.
     fn action_row(&mut self, ctx: &egui::Context, screen: Rect) {
-        let (w, h, gap) = (60.0, 36.0, 5.0);
+        let (w, h, gap) = (70.0, 36.0, 5.0);
         let right = wheel_center(screen).x - WHEEL_OUTER - SLOT_R - 10.0;
         let total = 3.0 * 32.0 + 4.0 * (w + gap);
         let pos = pos2(right - total, screen.bottom() - h - 8.0);
@@ -451,10 +477,12 @@ impl MobileHud {
                 if glyph_button(ui, Glyph::Right, vec2(30.0, h)) {
                     self.page = (self.page + 1) % SHORTCUT_PAGES;
                 }
-                if text_button(ui, "Pegar", vec2(w, h), false, Color32::from_rgb(40, 90, 55)) {
+                let pickup = self.icon(Some(PICKUP_ICON.to_string()));
+                let target = self.icon(Some(TARGET_ICON.to_string()));
+                if icon_text_button(ui, pickup, "Pegar", vec2(w, h), Color32::from_rgb(40, 90, 55)) {
                     self.pending.push(HudOut::Button(crate::touch_hud::Button::Pickup));
                 }
-                if text_button(ui, "Alvo", vec2(w, h), false, Color32::from_rgb(35, 60, 110)) {
+                if icon_text_button(ui, target, "Alvo", vec2(w, h), Color32::from_rgb(35, 60, 110)) {
                     self.pending.push(HudOut::Button(crate::touch_hud::Button::Target));
                 }
                 if text_button(ui, "CTRL", vec2(w, h), self.ctrl, PANEL) {
@@ -1042,6 +1070,7 @@ impl MobileHud {
         let name = match kind {
             ShortcutKind::Skill { skill_id, level } => skill_icon_name(view.tables, skill_id, level),
             ShortcutKind::Item { object_id } => view.world.inventory.items.iter().find(|i| i.object_id == object_id).and_then(|i| item_icon_name(view.tables, i.item_id)),
+            ShortcutKind::Action { id } => action_icon_name(view.tables, id),
             _ => None,
         };
         self.icon(name)
@@ -1153,6 +1182,18 @@ fn wrap_label(text: &str, width: usize, lines: usize) -> String {
 fn format_time(seconds: i32) -> String {
     if seconds >= 3600 { format!("{}h{:02}", seconds / 3600, seconds / 60 % 60) } else { format!("{}:{:02}", seconds / 60, seconds % 60) }
 }
+
+/// The Actions window's (Alt+C) icon of an action, as `ActionName` gives it.
+fn action_icon_name(tables: Option<&DatTables>, id: i32) -> Option<String> {
+    let action = tables?.actions.iter().find(|a| a.id as i32 == id)?;
+    (!action.icon.is_empty()).then(|| action.icon.clone())
+}
+
+/// The client's own menu icons; the art fills the top left 36 of the 64 pixels.
+const MENU_ICON_UV: f32 = 36.0 / 64.0;
+const ATTACK_ICON: &str = "icon.action003";
+const PICKUP_ICON: &str = "icon.action008";
+const TARGET_ICON: &str = "icon.action007_new";
 
 fn skill_icon_name(tables: Option<&DatTables>, id: i32, level: i32) -> Option<String> {
     let tables = tables?;
@@ -1310,6 +1351,20 @@ fn paint_square(p: &egui::Painter, rect: Rect, glyph: Glyph, lit: bool) {
 fn glyph_button(ui: &mut egui::Ui, glyph: Glyph, size: Vec2) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     paint_square(ui.painter(), rect, glyph, response.is_pointer_button_down_on());
+    response.clicked()
+}
+
+/// A button with a client icon on the left and its label beside it.
+fn icon_text_button(ui: &mut egui::Ui, icon: Option<egui::TextureId>, label: &str, size: Vec2, fill: Color32) -> bool {
+    let Some(texture) = icon else { return text_button(ui, label, size, false, fill) };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let pressed = response.is_pointer_button_down_on();
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(5), if pressed { Color32::from_rgb(80, 64, 36) } else { fill }, Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
+    let side = rect.height() - 8.0;
+    let image = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(side, side));
+    p.image(texture, image, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    p.text(pos2((image.right() + rect.right()) / 2.0, rect.center().y), Align2::CENTER_CENTER, label, FontId::proportional(12.0), Color32::from_rgb(240, 230, 210));
     response.clicked()
 }
 

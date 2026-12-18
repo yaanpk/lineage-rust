@@ -794,7 +794,11 @@ impl Client {
             search_order,
             debug_ini: self.read_system_text("L2Debug.ini").unwrap_or_default(),
             mobskillanimgrp: mobskillanimgrp::by_npc_skill(self.table("mobskillanimgrp.dat", mobskillanimgrp::read)?),
-            actions: self.table(&language.table_name("actionname"), actionname::read)?,
+            actions: if classic_names.is_empty() {
+                self.table(&language.table_name("actionname"), actionname::read)?
+            } else {
+                self.classic_table(&language.table_name("actionname"), &classic_names, l2_dat::classic::read_actionname)?
+            },
             commandname: commandname::by_name(self.table(&language.table_name("commandname"), commandname::read)?),
             soulshot: crate::shots::SoulShotData::parse(&self.read_system_text("soulshot.int").unwrap_or_default()),
             obscene: self.table_as(&language.table_name("obscene"), l2_dat::obscene::read_as).unwrap_or_default(),
