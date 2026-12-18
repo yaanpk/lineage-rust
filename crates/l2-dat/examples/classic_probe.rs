@@ -27,6 +27,10 @@ fn main() {
         let (etc, ei) = l2_dat::classic::read_etcitemgrp(&std::fs::read(dir.join("EtcItemgrp_Classic.bin")).unwrap(), &names).unwrap();
         println!("{} etc, {} ícones; adena {:?}", etc.len(), ei.len(), ei.iter().find(|i| i.id == 57).map(|i| &i.icons[0]));
     }
+    if let Some(grp) = a.get(7) {
+        let icons = l2_dat::classic::read_skillgrp_icons(&std::fs::read(grp).unwrap(), &names).unwrap();
+        println!("{} ícones de skill; 3/1 = {:?}, 1177/1 = {:?}", icons.len(), icons.get(&(3, 1)), icons.get(&(1177, 1)));
+    }
     if let Some(skill_path) = a.get(6) {
         let skills = l2_dat::classic::read_skillname(&std::fs::read(skill_path).unwrap()).unwrap();
         println!("{} skills; {:?}", skills.len(), skills.iter().filter(|s| [3, 1177, 1011].contains(&s.id)).take(4).map(|s| (s.id, s.level, &s.name)).collect::<Vec<_>>());

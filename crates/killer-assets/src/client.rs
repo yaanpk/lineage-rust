@@ -57,6 +57,8 @@ pub struct DatTables {
     /// Classic only: (CollisionRadius, CollisionHeight) of each NPC's class, which the Classic
     /// `NpcInfo` no longer carries.
     pub npc_collision: HashMap<u32, (f32, f32)>,
+    /// Classic only: icon texture of each (skill, level).
+    pub skill_icons: HashMap<(u32, u32), String>,
     pub chargrp: Vec<CharTemplate>,
     pub chargrp_high_five: Vec<l2_dat::chargrp::CharRowHighFive>,
     pub hairgrp: Vec<HairRow>,
@@ -724,6 +726,14 @@ impl Client {
         let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read)?);
         let rotation_rates = self.rotation_rates(&npcs);
         let npc_collision = if l2_dat::classic_protocol().is_some() { self.npc_collisions(&npcs) } else { HashMap::new() };
+        let skill_icons = if classic_names.is_empty() {
+            HashMap::new()
+        } else {
+            self.read_system_file("skillgrp.dat")
+                .ok()
+                .and_then(|body| l2_dat::classic::read_skillgrp_icons(&body, &classic_names).map_err(|e| log::warn!("ícones de skill: {e}")).ok())
+                .unwrap_or_default()
+        };
         let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if !classic_names.is_empty() {
             let rows = self
                 .read_system_file("chargrp.dat")
@@ -745,6 +755,7 @@ impl Client {
         Ok(DatTables {
             rotation_rates,
             npc_collision,
+            skill_icons,
             npcgrp: npcs,
             chargrp,
             chargrp_high_five,

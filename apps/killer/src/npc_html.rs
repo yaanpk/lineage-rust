@@ -442,7 +442,7 @@ fn spans_ui(ui: &mut egui::Ui, spans: &[Span], size: f32, clicked: &mut Option<S
 
 /// Draws the page; returns the action of what was tapped.
 pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, String>) -> Option<String> {
-    const SIZE: f32 = 14.0;
+    const SIZE: f32 = 13.0;
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
     for node in nodes {
@@ -452,15 +452,21 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
                     ui.add_space(SIZE * 0.6);
                     continue;
                 }
-                let layout = if *centered { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true).with_main_align(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true) };
-                ui.with_layout(layout, |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    spans_ui(ui, spans, SIZE, &mut clicked);
-                });
+                let mut line = |ui: &mut egui::Ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        spans_ui(ui, spans, SIZE, &mut clicked);
+                    });
+                };
+                if *centered {
+                    ui.vertical_centered(line);
+                } else {
+                    line(ui);
+                }
             }
             Node::Button { label, action, icon, color } => {
                 let mark = match icon {
-                    Icon::Teleport => "➜  ",
+                    Icon::Teleport => "»  ",
                     Icon::Quest => "?  ",
                     Icon::Normal => "•  ",
                     Icon::None => "",
@@ -470,7 +476,7 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
                     .fill(Color32::from_rgb(58, 48, 34))
                     .stroke(egui::Stroke::new(1.0, Color32::from_rgb(140, 115, 70)))
                     .corner_radius(4.0)
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
+                    .min_size(egui::vec2(ui.available_width(), 30.0));
                 let response = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| ui.add(button)).inner;
                 if response.clicked() {
                     clicked = Some(action.clone());

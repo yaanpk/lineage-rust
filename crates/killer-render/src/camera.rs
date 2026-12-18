@@ -15,7 +15,11 @@ impl Camera {
     }
 
     fn projection(&self, aspect: f32) -> Mat4 {
-        let fov_y = 2.0 * ((self.fov_x_deg.to_radians() / 2.0).tan() / aspect).atan();
+        // On phones the screen is far wider than 4:3; a fixed horizontal angle there leaves a
+        // narrow vertical one, a telephoto view with the pawn huge and the rest far away. Keep the
+        // vertical angle a 4:3 screen would have and widen the horizontal one instead.
+        let fit = if cfg!(any(target_os = "android", target_os = "ios")) { aspect.min(4.0 / 3.0) } else { aspect };
+        let fov_y = 2.0 * ((self.fov_x_deg.to_radians() / 2.0).tan() / fit).atan();
         glam::camera::lh::proj::directx::perspective(fov_y, aspect, self.near, self.far)
     }
 

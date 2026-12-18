@@ -3872,10 +3872,10 @@ impl App {
                 painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
             }
             let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
-            painter.text(egui::pos2(226.0, 8.0), egui::Align2::LEFT_TOP, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
+            painter.text(egui::pos2((f64::from(size.0) * per_point) as f32 - 6.0, 140.0), egui::Align2::RIGHT_TOP, format!("versão {build}"), egui::FontId::proportional(11.0), egui::Color32::YELLOW);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
-            let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect() };
+            let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect(), client_root: &self.client_root };
             self.mobile_hud.paint(&stage.egui.ctx, &view);
         }
         if let Some(knob) = self.joystick.knob() {

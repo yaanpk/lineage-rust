@@ -43,6 +43,10 @@ pub struct Args {
     #[arg(long)]
     without_emitters: bool,
     #[arg(long)]
+    without_terrain: bool,
+    #[arg(long, default_value = "")]
+    drop_kinds: String,
+    #[arg(long)]
     without_projectors: bool,
 }
 
@@ -95,6 +99,13 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let mut scene = build_scene_with(&mut client, &loaded.level, &options, Neighbours::default());
     println!("emitters: {} actors, {} sub-emitters", scene.emitters.len(), scene.emitters.iter().map(|a| a.definition.sprites.len()).sum::<usize>());
     if args.without_emitters { scene.emitters.clear(); }
+    if args.without_terrain { scene.draws.retain(|d| d.kind != killer_assets::scene::DrawKind::Terrain); }
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    for d in &scene.draws { *kinds.entry(format!("{:?}", d.kind)).or_default() += 1; }
+    println!("tipos: {kinds:?}; sky_bodies {} flares {} coronas {}", scene.sky_bodies.len(), scene.flares.len(), scene.coronas.len());
+    for d in scene.draws.iter().filter(|d| d.kind == killer_assets::scene::DrawKind::Bsp) { println!("bsp zona {} {} tris material {:?}", d.zone, d.indices.len() / 3, format!("{:?}", d.material).chars().take(300).collect::<String>()); }
+    let drop: Vec<&str> = args.drop_kinds.split(',').filter(|k| !k.is_empty()).collect();
+    scene.draws.retain(|d| !drop.contains(&format!("{:?}", d.kind).as_str()));
     let sky = options.shared_sky.then(|| sky::load_shared(&mut client, &options)).flatten();
     if let Some(sky) = &sky {
         println!("céu compartilhado (skylevel.unr): {} draws, {} astros, {} lens flares", sky.draws.len(), sky.sky_bodies.len(), sky.flares.len());

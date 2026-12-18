@@ -280,6 +280,45 @@ pub fn read_skillname(body: &[u8]) -> Result<Vec<crate::skillname::SkillName>, E
     Ok(out)
 }
 
+/// Icon of each skill level in `Skillgrp_Classic.dat` (the "Return of the Queen Ant" layout).
+pub fn read_skillgrp_icons(body: &[u8], names: &[String]) -> Result<std::collections::HashMap<(u32, u32), String>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let rows = r.u32()? as usize;
+    let mut icons = std::collections::HashMap::with_capacity(rows.min(1 << 20));
+    for _ in 0..rows {
+        let id = r.u32()?;
+        let level = u32::from(r.u8()?);
+        r.u16()?; // sub level
+        r.skip(4)?; // icon type, icon hide, magic type, operate type
+        r.u16()?; // mp
+        r.u32()?; // cast range
+        r.u8()?; // cast style
+        r.skip(12)?; // hit, cool and reuse times
+        r.u32()?; // effect point
+        r.u8()?; // is magic
+        r.u32()?; // origin skill
+        r.u8()?; // is double
+        let animations = r.u32()? as usize;
+        r.skip(4 * animations)?;
+        r.u32()?; // visual effect
+        let icon = names.read(&mut r)?;
+        r.u32()?; // icon panel
+        r.skip(3)?; // debuff, resist cast, enchant level
+        r.u32()?; // enchant icon
+        r.u16()?; // hp
+        r.skip(2)?; // rumble
+        r.skip(12)?; // level hide, dp, energy
+        r.u8()?; // db delete
+        r.u32()?; // abnormal time
+        r.skip(3)?; // trait, target type, affect scope
+        if !icon.is_empty() {
+            icons.entry((id, level)).or_insert(icon);
+        }
+    }
+    Ok(icons)
+}
+
 pub fn body_part(classic: u8) -> u32 {
     use crate::armorgrp::body_part as h5;
     match classic {

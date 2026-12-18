@@ -311,6 +311,17 @@ pub fn load_lobby(
             (scene, bank, true)
         }
     };
+    let mut scene = scene;
+    if l2_dat::classic_protocol().is_some() {
+        // The Classic lobby is a stone box with hundreds of glowing emitters: heavy on a phone and
+        // mostly glare. The selection shows the character alone, on the lobby's fog colour.
+        scene.draws.clear();
+        scene.emitters.clear();
+        scene.flares.clear();
+        scene.coronas.clear();
+        scene.sky_bodies.clear();
+        scene.projectors.clear();
+    }
     let scene = Arc::new(scene);
     let cache_write = (fresh && cache.is_some()).then(|| (scene.clone(), bank.textures().collect::<Vec<_>>(), bank.alpha_maps().collect::<Vec<_>>()));
     let part = LoadedLobby {
@@ -418,7 +429,7 @@ pub fn lobby_entity(object_id: i32, look: PawnLook, spot: Spot) -> Entity {
 /// Classic clients ship an empty `Logongrp`: their selection shows one character, in front of
 /// the `Default_Warp` camera of `Lobby01`. Every spot is that one.
 pub fn classic_logongrp(book: &SceneBook) -> Option<Logongrp> {
-    const DISTANCE: f32 = 200.0;
+    const DISTANCE: f32 = 95.0;
     let camera = book.warp_placement("Default_Warp")?;
     let yaw = camera.rotation[1] as f32 / crate::camera::UE_UNITS_PER_TURN * std::f32::consts::TAU;
     let [x, y, z] = camera.location;
@@ -661,8 +672,9 @@ impl Lobby {
             // One character at a time, the selected one or the first.
             let slot = self.selected.unwrap_or(0);
             if let Some(entry) = self.characters.get(slot) {
+                // No floor is drawn: stand the pawn so the camera, level with the spot, frames it.
                 let mut entity = select_entity(slot, entry, view.logongrp.center);
-                view.ground.place(&mut entity);
+                entity.position.z = view.logongrp.center.z - entity.collision_height * 0.4;
                 self.world.entities.insert(entity.object_id, entity);
             }
             return;
