@@ -11,6 +11,9 @@ use killer_world::world::{Entity, EntityKind, World};
 
 pub const SKILL_SLOTS: usize = 12;
 pub const SHORTCUT_PAGES: i32 = 10;
+pub const WHEEL_SLOTS: usize = 10;
+
+use crate::hud_layout::{Elem, HudLayout, Place};
 
 /// What the HUD asks the app to do after the frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,27 @@ pub struct MobileHud {
     shift: bool,
     chat_tab: usize,
     target_info: bool,
+    /// Where the player put each part, and the file it is saved in (next to the client).
+    layout: HudLayout,
+    layout_path: Option<std::path::PathBuf>,
+    /// The HUD editor, while it is open.
+    editor: Option<Editor>,
+    /// Each part's default rect last frame, before the layout moves it.
+    bounds: std::collections::HashMap<Elem, Rect>,
+}
+
+/// The "editar HUD" mode, like the shooters' HUD editors: drag a part to move it, pick it to
+/// change its size and transparency, save to one of two profiles.
+#[derive(Debug, Clone)]
+struct Editor {
+    /// The layout as it was saved, for "Sair" without saving.
+    saved: HudLayout,
+    selected: Option<Elem>,
+    collapsed: bool,
+    /// "Sair" with unsaved changes asks for a second tap.
+    confirm_exit: bool,
+    /// When "Salvo" was shown.
+    saved_at: Option<f64>,
 }
 
 impl Default for MobileHud {
@@ -69,6 +93,10 @@ impl Default for MobileHud {
             shift: false,
             chat_tab: 0,
             target_info: false,
+            layout: HudLayout::default(),
+            layout_path: None,
+            editor: None,
+            bounds: Default::default(),
         }
     }
 }
@@ -93,6 +121,10 @@ impl MobileHud {
     /// HUD's until it lifts.
     pub fn captures(&mut self, ctx: &egui::Context, touch: &winit::event::Touch) -> bool {
         use winit::event::TouchPhase;
+        if self.editor.is_some() {
+            // While editing, every touch is the editor's: nothing moves the character.
+            return true;
+        }
         let ppp = f64::from(ctx.pixels_per_point().max(0.01));
         let pos = pos2((touch.location.x / ppp) as f32, (touch.location.y / ppp) as f32);
         match touch.phase {
@@ -125,6 +157,12 @@ impl MobileHud {
     pub fn paint(&mut self, ctx: &egui::Context, view: &MobileView) {
         self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(view.client_root.to_path_buf())).poll(ctx);
         let screen = ctx.content_rect();
+        if self.layout_path.is_none() {
+            let path = HudLayout::path(view.client_root);
+            self.layout = HudLayout::load(&path);
+            self.layout_path = Some(path);
+        }
+        self.apply_layout(ctx);
         self.status_panel(ctx, view);
         self.buffs(ctx, view);
         self.target_panel(ctx, view, screen);
@@ -133,6 +171,12 @@ impl MobileHud {
         self.skill_wheel(ctx, view, screen);
         self.action_row(ctx, screen);
         self.chat_box(ctx, view, screen);
+        self.record_bounds(ctx);
+        if self.editor.is_some() {
+            self.edit_overlay(ctx, screen);
+            self.editor_panel(ctx, screen);
+            return;
+        }
         match self.panel {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
             Panel::Skills => self.skills_window(ctx, view, screen),
@@ -145,7 +189,9 @@ impl MobileHud {
 
     fn status_panel(&mut self, ctx: &egui::Context, view: &MobileView) {
         let Some(me) = view.world.me.as_ref() else { return };
+        let alpha_status = self.layout.place(Elem::Status).alpha;
         egui::Area::new(egui::Id::new("m_status")).fixed_pos(pos2(8.0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_status);
             let (rect, response) = ui.allocate_exact_size(vec2(STATUS_W, STATUS_H), Sense::click());
             let p = ui.painter();
             gold_frame(p, rect);
@@ -177,12 +223,20 @@ impl MobileHud {
     }
 
     fn target_panel(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let Some(id) = view.world.target else { return };
-        let Some(target) = view.world.entity(id) else { return };
+        let target = view.world.target.and_then(|id| view.world.entity(id).map(|e| (id, e)));
+        let Some((id, target)) = target else {
+            if self.editor.is_some() {
+                let pos = pos2(screen.center().x - 140.0, 8.0);
+                self.placeholder(ctx, "m_target", Elem::Target, Rect::from_min_size(pos, vec2(280.0, 56.0)));
+            }
+            return;
+        };
         let width = 280.0;
         let height = if self.target_info { 72.0 } else { 56.0 };
         let pos = pos2(screen.center().x - width / 2.0, 8.0);
+        let alpha_target = self.layout.place(Elem::Target).alpha;
         egui::Area::new(egui::Id::new("m_target")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_target);
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             gold_frame(ui.painter(), rect);
             let button = 36.0;
@@ -223,7 +277,9 @@ impl MobileHud {
         let Some(me) = view.world.me.as_ref() else { return };
         let size = MAP_SIZE;
         let pos = pos2(screen.right() - size - 8.0, 8.0);
+        let alpha_radar = self.layout.place(Elem::Radar).alpha;
         egui::Area::new(egui::Id::new("m_radar")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_radar);
             let (rect, _) = ui.allocate_exact_size(vec2(size, size + 14.0), Sense::hover());
             let map = Rect::from_min_size(rect.min, vec2(size, size));
             gold_frame(ui.painter(), map);
@@ -280,7 +336,9 @@ impl MobileHud {
         let entries = [(Glyph::Bag, "Inventário", Panel::Inventory), (Glyph::Book, "Habilidades", Panel::Skills), (Glyph::Person, "Personagem", Panel::Character), (Glyph::Menu, "Menu", Panel::Menu)];
         let (w, h, gap) = (56.0, 54.0, 5.0);
         let x0 = screen.right() - MAP_SIZE - 8.0 - 8.0 - 2.0 * w - gap;
+        let alpha_menu = self.layout.place(Elem::Menu).alpha;
         egui::Area::new(egui::Id::new("m_menu")).fixed_pos(pos2(x0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_menu);
             let (area, _) = ui.allocate_exact_size(vec2(2.0 * w + gap, 2.0 * h + gap), Sense::hover());
             for (i, (glyph, label, panel)) in entries.into_iter().enumerate() {
                 let rect = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (h + gap)), vec2(w, h));
@@ -306,7 +364,9 @@ impl MobileHud {
         for (index, slot_center) in wheel_slots(center).into_iter().enumerate() {
             let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
             let rect = Rect::from_center_size(slot_center, vec2(SLOT_R * 2.0, SLOT_R * 2.0));
+            let alpha_skills = self.layout.place(Elem::Skills).alpha;
             egui::Area::new(egui::Id::new(("m_slot", index))).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_skills);
                 let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
                 let pressed = response.is_pointer_button_down_on();
                 let c = rect.center();
@@ -355,7 +415,9 @@ impl MobileHud {
         }
         // The attack button, big and red, at the centre of the arcs.
         let rect = Rect::from_center_size(center, vec2(ATTACK_R * 2.0, ATTACK_R * 2.0));
+        let alpha_attack = self.layout.place(Elem::Attack).alpha;
         egui::Area::new(egui::Id::new("m_attack")).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_attack);
             let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
             let pressed = response.is_pointer_button_down_on();
             let p = ui.painter();
@@ -376,7 +438,9 @@ impl MobileHud {
         let right = wheel_center(screen).x - WHEEL_OUTER - SLOT_R - 10.0;
         let total = 3.0 * 32.0 + 4.0 * (w + gap);
         let pos = pos2(right - total, screen.bottom() - h - 8.0);
+        let alpha_actions = self.layout.place(Elem::Actions).alpha;
         egui::Area::new(egui::Id::new("m_actions")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_actions);
             ui.spacing_mut().item_spacing = vec2(gap, 0.0);
             ui.horizontal(|ui| {
                 if glyph_button(ui, Glyph::Left, vec2(30.0, h)) {
@@ -406,10 +470,15 @@ impl MobileHud {
     /// Active buffs under the status panel: the icon with the time left under it.
     fn buffs(&mut self, ctx: &egui::Context, view: &MobileView) {
         if view.world.buffs.is_empty() {
+            if self.editor.is_some() {
+                self.placeholder(ctx, "m_buffs", Elem::Buffs, Rect::from_min_size(pos2(8.0, 8.0 + STATUS_H + 4.0), vec2(8.0 * 29.0, 29.0)));
+            }
             return;
         }
         let elapsed = view.world.buffs_at.map_or(0, |at| at.elapsed().as_secs() as i32);
+        let alpha_buffs = self.layout.place(Elem::Buffs).alpha;
         egui::Area::new(egui::Id::new("m_buffs")).fixed_pos(pos2(8.0, 8.0 + STATUS_H + 4.0)).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_buffs);
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.set_max_width(STATUS_W);
             ui.horizontal_wrapped(|ui| {
@@ -444,7 +513,9 @@ impl MobileHud {
         let line_h = 13.0;
         let height = 20.0 + lines_shown as f32 * line_h + 8.0 + 30.0;
         let pos = pos2(8.0, screen.bottom() - height - 6.0);
+        let alpha_chat = self.layout.place(Elem::Chat).alpha;
         egui::Area::new(egui::Id::new("m_chat")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha_chat);
             let (rect, _) = ui.allocate_exact_size(vec2(width, height - 30.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgba_premultiplied(0, 0, 0, 120));
@@ -644,6 +715,7 @@ impl MobileHud {
     }
 
     fn menu_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let mut start_edit = false;
         let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
             let sitting = view.world.me.as_ref().is_some_and(|me| me.sitting);
             let wide = |ui: &mut egui::Ui, label: &str| ui.add_sized([ui.available_width(), 36.0], egui::Button::new(egui::RichText::new(label).size(14.0))).clicked();
@@ -667,12 +739,18 @@ impl MobileHud {
             if wide(ui, "Saudar") {
                 self.pending.push(HudOut::Net(NetCommand::SocialAction { action: 2 }));
             }
+            if wide(ui, "Editar HUD") {
+                start_edit = true;
+            }
             ui.separator();
             if wide(ui, "Voltar à seleção de personagem") {
                 self.pending.push(HudOut::Net(NetCommand::Restart));
                 self.panel = Panel::None;
             }
         });
+        if start_edit {
+            self.start_editing();
+        }
         if closed {
             self.panel = Panel::None;
         }
@@ -724,6 +802,235 @@ impl MobileHud {
         }
         if close {
             self.pending.push(HudOut::CloseHtml);
+        }
+    }
+
+    /// Moves and scales each part's egui layers to where the player put it.
+    fn apply_layout(&self, ctx: &egui::Context) {
+        for elem in Elem::ALL {
+            let transform = self.bounds.get(&elem).map_or(egui::emath::TSTransform::IDENTITY, |bounds| self.layout.place(elem).transform(elem, *bounds));
+            for id in elem.area_ids() {
+                ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), transform);
+            }
+        }
+    }
+
+    fn record_bounds(&mut self, ctx: &egui::Context) {
+        for elem in Elem::ALL {
+            let rects: Vec<Rect> = elem.area_ids().into_iter().filter_map(|id| ctx.memory(|m| m.area_rect(id))).collect();
+            if let Some(first) = rects.first() {
+                let bounds = rects.iter().fold(*first, |acc, r| acc.union(*r));
+                self.bounds.insert(elem, bounds);
+            }
+        }
+    }
+
+    /// Stands in for a part with nothing to show (no target, no buffs) while editing.
+    fn placeholder(&mut self, ctx: &egui::Context, id: &str, elem: Elem, rect: Rect) {
+        let alpha = self.layout.place(elem).alpha;
+        egui::Area::new(egui::Id::new(id)).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            let (rect, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+            gold_frame(ui.painter(), rect);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, elem.label(), FontId::proportional(13.0), Color32::from_gray(190));
+        });
+    }
+
+    fn start_editing(&mut self) {
+        self.editor = Some(Editor { saved: self.layout.clone(), selected: None, collapsed: false, confirm_exit: false, saved_at: None });
+        self.panel = Panel::None;
+        self.chat_open = false;
+    }
+
+    fn save_layout(&mut self) -> bool {
+        let Some(path) = self.layout_path.clone() else { return false };
+        match self.layout.save(&path) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("não deu pra salvar o HUD em {}: {error}", path.display());
+                false
+            }
+        }
+    }
+
+    /// A frame over each part: drag it to move it, tap it to pick it for the sliders.
+    fn edit_overlay(&mut self, ctx: &egui::Context, screen: Rect) {
+        let selected = self.editor.as_ref().and_then(|e| e.selected);
+        let mut order: Vec<Elem> = Elem::ALL.into_iter().filter(|e| Some(*e) != selected).collect();
+        order.extend(selected);
+        for elem in order {
+            let Some(bounds) = self.bounds.get(&elem).copied() else { continue };
+            let place = self.layout.place(elem);
+            let drawn = place.transform(elem, bounds) * bounds;
+            let is_selected = selected == Some(elem);
+            let mut picked = false;
+            let mut delta = Vec2::ZERO;
+            egui::Area::new(egui::Id::new(("m_edit", elem.key()))).fixed_pos(drawn.min).order(egui::Order::Foreground).show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(drawn.size(), Sense::click_and_drag());
+                let p = ui.painter();
+                let (fill, stroke) = if is_selected {
+                    (Color32::from_rgba_unmultiplied(255, 184, 0, 40), Stroke::new(2.5, Color32::from_rgb(255, 190, 0)))
+                } else {
+                    (Color32::from_rgba_unmultiplied(255, 255, 255, 14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 150)))
+                };
+                p.rect(rect, CornerRadius::same(4), fill, stroke, egui::StrokeKind::Inside);
+                if is_selected {
+                    let label = format!("{}  {:.0}%", elem.label(), place.scale * 100.0);
+                    let galley = p.layout_no_wrap(label, FontId::proportional(10.0), Color32::BLACK);
+                    let tag = Rect::from_min_size(rect.left_top(), galley.size() + vec2(8.0, 4.0));
+                    p.rect_filled(tag, CornerRadius::same(3), Color32::from_rgb(255, 190, 0));
+                    p.galley(tag.min + vec2(4.0, 2.0), galley, Color32::BLACK);
+                }
+                if response.drag_started() || response.clicked() || response.is_pointer_button_down_on() && !is_selected {
+                    picked = true;
+                }
+                if response.dragged() {
+                    delta = response.drag_delta();
+                }
+            });
+            if picked || delta != Vec2::ZERO {
+                let editor = self.editor.as_mut().expect("editing");
+                editor.selected = Some(elem);
+                editor.confirm_exit = false;
+            }
+            if delta != Vec2::ZERO {
+                let moved = Place { dx: place.dx + delta.x, dy: place.dy + delta.y, ..place };
+                let moved = crate::hud_layout::keep_on_screen(elem, moved, bounds, screen);
+                self.layout.profile_mut().set(elem, moved);
+            }
+        }
+    }
+
+    /// The editor's bar at the top: the two profiles, Sair / Restaurar / Salvar and the
+    /// sliders for the picked part.
+    fn editor_panel(&mut self, ctx: &egui::Context, screen: Rect) {
+        const YELLOW: Color32 = Color32::from_rgb(255, 184, 0);
+        let Some(mut editor) = self.editor.clone() else { return };
+        let now = ctx.input(|i| i.time);
+        let width = (screen.width() * 0.42).clamp(300.0, 380.0);
+        let pos = pos2(screen.center().x - width / 2.0, screen.top());
+        let mut exit: Option<bool> = None;
+        egui::Area::new(egui::Id::new("m_editor")).fixed_pos(pos).order(egui::Order::Tooltip).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            if !editor.collapsed {
+                let frame = egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(14, 13, 12, 236))
+                    .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
+                    .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 })
+                    .inner_margin(egui::Margin::same(10));
+                frame.show(ui, |ui| {
+                    ui.set_width(width - 20.0);
+                    let inner = width - 20.0;
+                    // The two profiles.
+                    let (tabs, _) = ui.allocate_exact_size(vec2(inner, 30.0), Sense::hover());
+                    for i in 0..2 {
+                        let rect = Rect::from_min_size(tabs.min + vec2(i as f32 * inner / 2.0, 0.0), vec2(inner / 2.0, 30.0));
+                        let active = self.layout.active == i;
+                        let response = ui.interact(rect, egui::Id::new(("m_editor_tab", i)), Sense::click());
+                        let p = ui.painter();
+                        p.rect(rect, CornerRadius::same(3), if active { YELLOW } else { Color32::from_gray(28) }, Stroke::new(1.0, Color32::from_gray(70)), egui::StrokeKind::Inside);
+                        p.text(rect.center(), Align2::CENTER_CENTER, format!("HUD {}", i + 1), FontId::proportional(15.0), if active { Color32::BLACK } else { Color32::from_gray(150) });
+                        if response.clicked() && !active {
+                            self.layout.active = i;
+                            editor.confirm_exit = false;
+                        }
+                    }
+                    let changed = self.layout != editor.saved;
+                    let third = (inner - 12.0) / 3.0;
+                    ui.horizontal(|ui| {
+                        let exit_label = if editor.confirm_exit { "Sair sem salvar?" } else { "Sair" };
+                        let exit_fill = if editor.confirm_exit { Color32::from_rgb(130, 35, 28) } else { PANEL };
+                        if text_button(ui, exit_label, vec2(third, 32.0), false, exit_fill) {
+                            if changed && !editor.confirm_exit {
+                                editor.confirm_exit = true;
+                            } else {
+                                exit = Some(false);
+                            }
+                        }
+                        if text_button(ui, "Restaurar", vec2(third, 32.0), false, PANEL) {
+                            *self.layout.profile_mut() = Default::default();
+                            editor.confirm_exit = false;
+                        }
+                        let shown_saved = editor.saved_at.is_some_and(|at| now - at < 1.5) && !changed;
+                        let save_label = if shown_saved { "Salvo!" } else { "Salvar" };
+                        let save_fill = if changed { Color32::from_rgb(40, 100, 55) } else { Color32::from_gray(30) };
+                        if text_button(ui, save_label, vec2(third, 32.0), false, save_fill) && changed && self.save_layout() {
+                            editor.saved = self.layout.clone();
+                            editor.saved_at = Some(now);
+                            editor.confirm_exit = false;
+                        }
+                    });
+                    ui.add(egui::Separator::default().spacing(4.0));
+                    match editor.selected {
+                        Some(elem) => {
+                            let mut place = self.layout.place(elem);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(elem.label()).size(14.0).color(GOLD).strong());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if text_button(ui, "Padrão", vec2(70.0, 26.0), false, PANEL) {
+                                        place = Place::default();
+                                    }
+                                });
+                            });
+                            let visuals = ui.visuals_mut();
+                            visuals.selection.bg_fill = YELLOW;
+                            visuals.slider_trailing_fill = true;
+                            visuals.widgets.inactive.bg_fill = Color32::from_gray(10);
+                            ui.spacing_mut().slider_width = inner;
+                            ui.spacing_mut().slider_rail_height = 10.0;
+                            ui.spacing_mut().interact_size.y = 24.0;
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let slider_row = |ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(label).size(13.0).color(Color32::WHITE));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(egui::RichText::new(format!("{:.0}%", *value)).size(13.0).color(Color32::WHITE));
+                                    });
+                                });
+                                ui.add(egui::Slider::new(value, range).show_value(false)).changed()
+                            };
+                            let mut alpha = place.alpha * 100.0;
+                            let mut size = place.scale * 100.0;
+                            if slider_row(ui, "Transparência", &mut alpha, crate::hud_layout::MIN_ALPHA * 100.0..=100.0) {
+                                place.alpha = alpha / 100.0;
+                            }
+                            if slider_row(ui, "Tamanho", &mut size, crate::hud_layout::MIN_SCALE * 100.0..=crate::hud_layout::MAX_SCALE * 100.0) {
+                                place.scale = size / 100.0;
+                            }
+                            if place != self.layout.place(elem) {
+                                if let Some(bounds) = self.bounds.get(&elem) {
+                                    place = crate::hud_layout::keep_on_screen(elem, place, *bounds, screen);
+                                }
+                                self.layout.profile_mut().set(elem, place);
+                                editor.confirm_exit = false;
+                            }
+                        }
+                        None => {
+                            ui.label(egui::RichText::new("Toque numa parte do HUD para escolher; arraste para mover.").size(13.0).color(Color32::from_gray(190)));
+                        }
+                    }
+                });
+            }
+            // The tab that folds the bar away, so it doesn't hide what is under it.
+            let (tab, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+            let tab = Rect::from_center_size(pos2(tab.center().x, tab.top() + 11.0), vec2(64.0, 22.0));
+            let p = ui.painter();
+            p.rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, Color32::from_rgba_unmultiplied(14, 13, 12, 236));
+            let c = tab.center();
+            let d = if editor.collapsed { 1.0 } else { -1.0 };
+            let stroke = Stroke::new(2.5, Color32::WHITE);
+            p.line_segment([c + vec2(-8.0, -3.0 * d), c + vec2(0.0, 4.0 * d)], stroke);
+            p.line_segment([c + vec2(0.0, 4.0 * d), c + vec2(8.0, -3.0 * d)], stroke);
+            if response.clicked() && response.interact_pointer_pos().is_some_and(|at| tab.expand(12.0).contains(at)) {
+                editor.collapsed = !editor.collapsed;
+            }
+        });
+        match exit {
+            Some(_) => {
+                self.layout = editor.saved.clone();
+                self.editor = None;
+            }
+            None => self.editor = Some(editor),
         }
     }
 
@@ -1284,6 +1591,13 @@ mod preview {
         let mut hud = MobileHud::default();
         if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "skills") {
             hud.panel = Panel::Skills;
+        }
+        if std::env::var("HUD_PREVIEW_EDIT").is_ok() {
+            hud.layout_path = Some(std::env::temp_dir().join("hud_preview_layout.json"));
+            hud.start_editing();
+            hud.layout.profile_mut().set(Elem::Skills, Place { dx: -20.0, dy: 0.0, scale: 0.85, alpha: 0.7 });
+            hud.layout.profile_mut().set(Elem::Chat, Place { dx: 0.0, dy: -40.0, scale: 0.9, alpha: 1.0 });
+            hud.editor.as_mut().unwrap().selected = Some(Elem::Skills);
         }
         let mut textures = HashMap::new();
         let mut image = Vec::new();
