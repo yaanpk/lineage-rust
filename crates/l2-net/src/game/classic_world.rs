@@ -638,8 +638,14 @@ pub fn paperdoll_from_items<'a>(items: impl IntoIterator<Item = &'a super::packe
             0x0001_0000 | 0x0004_0000 | 0x0008_0000 => &[p::PAPERDOLL_HAIR],
             _ => &[],
         };
-        if let Some(&slot) = slots.iter().find(|&&slot| paperdoll[slot].item_id == 0).or(slots.first()) {
-            paperdoll[slot] = PaperdollSlot { object_id: item.object_id, item_id: item.item_id };
+        let worn = PaperdollSlot { object_id: item.object_id, item_id: item.item_id };
+        if part == 0x4000 {
+            // Two hands (bows, two-handed swords, duals): both hand slots, as the server's
+            // CharInfo has it, so the left-hand mesh shows too.
+            paperdoll[p::PAPERDOLL_R_HAND] = worn;
+            paperdoll[p::PAPERDOLL_LR_HAND] = worn;
+        } else if let Some(&slot) = slots.iter().find(|&&slot| paperdoll[slot].item_id == 0).or(slots.first()) {
+            paperdoll[slot] = worn;
         }
     }
     paperdoll
@@ -1738,5 +1744,255 @@ mod acquire_tests {
         assert_eq!((list.skills[0].id, list.skills[0].next_level, list.skills[0].sp_cost, list.skills[0].requirements), (3, 2, 150, 5));
         assert_eq!(list.skills[1].id, 1177);
         assert_eq!(request_acquire_skill(3, 2, 0), [0x7c, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}
+
+pub const OP_MULTI_SELL_LIST: u8 = 0xd0;
+
+/// The augment (2 d), attributes (8 h) and soul crystal options (c count + d each, twice)
+/// every item of a Classic multisell carries.
+fn skip_item_extras(r: &mut Reader) -> Result<()> {
+    r.read_d()?;
+    r.read_d()?;
+    for _ in 0..8 {
+        r.read_h()?;
+    }
+    for _ in 0..2 {
+        for _ in 0..r.read_c()? {
+            r.read_d()?;
+        }
+    }
+    Ok(())
+}
+
+/// `MultiSellList` of Classic, one page of 40 offers: c 0, d list, c type, d page, d finished,
+/// d page size, d offers here, c 0, c chance list, d 32; per offer d id, c stackable, h
+/// enchant, the item extras, c 0, h products, h ingredients; per product d item, q body part,
+/// h type2, q count, h enchant, d chance, extras, c 0; per ingredient d item, h type2, q
+/// count, h enchant, extras, c 0. An item the server has no template for has type2 0xffff.
+pub fn read_multi_sell_list(body: &[u8]) -> Result<super::packets::MultiSellList> {
+    use super::packets::{MultiSellEntry, MultiSellIngredient, MultiSellList, MultiSellProduct};
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_c()?;
+    let list_id = r.read_d()?;
+    let _kind = r.read_c()?;
+    let page = r.read_d()?;
+    let finished = r.read_d()? != 0;
+    let page_size = r.read_d()?;
+    let declared = r.read_d()?;
+    r.read_c()?;
+    let _chance = r.read_c()?;
+    r.read_d()?;
+    if declared < 0 || declared as usize > r.remaining() / 20 + 1 {
+        return Err(WireError::TooLong);
+    }
+    let clamp = |v: i64| v.clamp(0, i64::from(i32::MAX)) as i32;
+    let mut entries = Vec::with_capacity(declared as usize);
+    for _ in 0..declared {
+        let entry_id = r.read_d()?;
+        let stackable = r.read_c()?;
+        r.read_h()?;
+        skip_item_extras(&mut r)?;
+        r.read_c()?;
+        let products_len = r.read_h()?;
+        let ingredients_len = r.read_h()?;
+        let mut products = Vec::with_capacity(usize::from(products_len).min(64));
+        for _ in 0..products_len {
+            let item_id = r.read_d()?;
+            let body_part = r.read_q()? as i32;
+            let type2 = r.read_h()? as i16;
+            let count = clamp(r.read_q()?);
+            let enchant = r.read_h()? as i16;
+            let _chance = r.read_d()?;
+            skip_item_extras(&mut r)?;
+            r.read_c()?;
+            products.push(MultiSellProduct { item_id, body_part, type2, count, enchant });
+        }
+        let mut ingredients = Vec::with_capacity(usize::from(ingredients_len).min(64));
+        for _ in 0..ingredients_len {
+            let item_id = r.read_d()?;
+            let type2 = r.read_h()? as i16;
+            let count = clamp(r.read_q()?);
+            let enchant = r.read_h()? as i16;
+            skip_item_extras(&mut r)?;
+            r.read_c()?;
+            ingredients.push(MultiSellIngredient { item_id, type2, count, enchant });
+        }
+        entries.push(MultiSellEntry { entry_id, stackable, products, ingredients });
+    }
+    Ok(MultiSellList { list_id, page, finished, page_size, entries })
+}
+
+/// `MultiSellChoose` of Classic: d list, d offer, q amount, h enchant, d d augment, 8 h
+/// attributes, then two empty soul crystal lists.
+pub fn multi_sell_choose(list_id: i32, entry_id: i32, amount: i64) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xb0);
+    w.write_d(list_id);
+    w.write_d(entry_id);
+    w.write_q(amount);
+    w.write_h(0);
+    w.write_d(0);
+    w.write_d(0);
+    for _ in 0..8 {
+        w.write_h(0);
+    }
+    w.write_c(0);
+    w.write_c(0);
+    w.into_bytes()
+}
+
+/// `Say2` of Classic: the text, the chat type, a "share location" byte, then the target for a
+/// whisper.
+pub fn say2(text: &str, kind: i32, target: &str) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0x49);
+    w.write_s(text);
+    w.write_d(kind);
+    w.write_c(0);
+    if kind == 2 {
+        w.write_s(target);
+    }
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod multisell_tests {
+    use super::*;
+
+    fn extras(b: &mut Vec<u8>) {
+        b.extend([0u8; 8 + 16 + 2]);
+    }
+
+    #[test]
+    fn a_classic_multisell_page_reads() {
+        let mut b = vec![0xd0, 0];
+        b.extend(9001i32.to_le_bytes());
+        b.push(0);
+        b.extend(1i32.to_le_bytes());
+        b.extend(1i32.to_le_bytes());
+        b.extend(40i32.to_le_bytes());
+        b.extend(1i32.to_le_bytes());
+        b.extend([0, 0]);
+        b.extend(32i32.to_le_bytes());
+        b.extend(7i32.to_le_bytes());
+        b.push(1);
+        b.extend(0u16.to_le_bytes());
+        extras(&mut b);
+        b.push(0);
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(90763i32.to_le_bytes());
+        b.extend(0x80i64.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend(1i64.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend(100i32.to_le_bytes());
+        extras(&mut b);
+        b.push(0);
+        b.extend(57i32.to_le_bytes());
+        b.extend(4u16.to_le_bytes());
+        b.extend(5000i64.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        extras(&mut b);
+        b.push(0);
+        let list = read_multi_sell_list(&b).unwrap();
+        assert_eq!((list.list_id, list.page, list.finished, list.entries.len()), (9001, 1, true, 1));
+        let entry = &list.entries[0];
+        assert_eq!((entry.entry_id, entry.products[0].item_id, entry.ingredients[0].item_id, entry.ingredients[0].count), (7, 90763, 57, 5000));
+        assert_eq!(multi_sell_choose(9001, 7, 2).len(), 1 + 4 + 4 + 8 + 2 + 8 + 16 + 2);
+    }
+}
+
+pub const EX_SHOW_TELEPORT_UI: u16 = 0x217;
+
+/// `ExRequestTeleport` (D0 0167): the teleport list's place, by id.
+pub fn ex_request_teleport(id: i32) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xd0);
+    w.write_h(0x167);
+    w.write_d(id);
+    w.into_bytes()
+}
+
+pub const OP_MACRO_LIST: u8 = 0xe8;
+/// `SendMacroList` flag that this reader sets for a Classic deletion, so the world drops the
+/// macro instead of merging it.
+pub const MACRO_DELETED: u8 = 0xfe;
+
+/// `SendMacroList` of Classic: c update type (1 add or list, 2 modify, 0 delete), d macro id,
+/// c count of macros, c "has a macro", then the macro: d id, S name, S description, S
+/// acronym, d icon, c commands; each command c index, c type, d id, c shortcut, S text.
+pub fn read_macro_list(body: &[u8]) -> Result<super::packets::SendMacroList> {
+    use super::packets::{Macro, MacroCommand, SendMacroList};
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let kind = r.read_c()?;
+    let _id = r.read_d()?;
+    let total_count = r.read_c()?;
+    let has = r.read_c()? != 0;
+    let mut macros = Vec::new();
+    if has {
+        let id = r.read_d()?;
+        let name = r.read_s()?;
+        let description = r.read_s()?;
+        let acronym = r.read_s()?;
+        let icon = r.read_d()?.clamp(0, 255) as u8;
+        let count = r.read_c()?;
+        let mut commands = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let index = r.read_c()?;
+            let kind = r.read_c()?;
+            let skill_id = r.read_d()?;
+            let shortcut_id = r.read_c()?;
+            let command = r.read_s()?;
+            commands.push(MacroCommand { index, kind, skill_id, shortcut_id, command });
+        }
+        macros.push(Macro { id, name, description, acronym, icon, commands });
+    }
+    let flag = if kind == 0 { MACRO_DELETED } else { kind };
+    Ok(SendMacroList { flag, revision: 0, total_count: if kind == 0 { total_count.max(1) } else { total_count }, macros })
+}
+
+/// `RequestMakeMacro` of Classic: as High Five's, but the icon is an int.
+pub fn request_make_macro(entry: &super::packets::Macro) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xcd);
+    w.write_d(entry.id);
+    w.write_s(&entry.name);
+    w.write_s(&entry.description);
+    w.write_s(&entry.acronym);
+    w.write_d(i32::from(entry.icon));
+    w.write_c(entry.commands.len() as u8);
+    for command in &entry.commands {
+        w.write_c(command.index);
+        w.write_c(command.kind);
+        w.write_d(command.skill_id);
+        w.write_c(command.shortcut_id);
+        w.write_s(&command.command);
+    }
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+    use crate::game::packets::{Macro, MacroCommand};
+
+    #[test]
+    fn a_made_macro_reads_back() {
+        let m = Macro { id: 0, name: "Buff".into(), description: String::new(), acronym: "BF".into(), icon: 3, commands: vec![MacroCommand { index: 1, kind: 3, skill_id: 0, shortcut_id: 0, command: "/target Inacio".into() }] };
+        let sent = request_make_macro(&m);
+        // The server answers with the same fields after an add header.
+        let mut body = vec![OP_MACRO_LIST, 1];
+        body.extend(1000i32.to_le_bytes());
+        body.extend([1, 1]);
+        body.extend(1000i32.to_le_bytes());
+        body.extend_from_slice(&sent[5..]);
+        let list = read_macro_list(&body).unwrap();
+        assert_eq!(list.macros[0].id, 1000);
+        assert_eq!(list.macros[0].commands[0].command, "/target Inacio");
+        assert_eq!(list.macros[0].icon, 3);
     }
 }

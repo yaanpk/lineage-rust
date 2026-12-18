@@ -179,6 +179,8 @@ pub enum NetCommand {
     PackageSendableItemList { target_id: i32 },
     PackageSend { target_id: i32, orders: Vec<(i32, i32)> },
     MultiSellChoose { list_id: i32, entry_id: i32, amount: i32 },
+    /// Classic `ExRequestTeleport`: a place of the teleport list, by id.
+    ExRequestTeleport { id: i32 },
     UserCommand { command: i32 },
     HennaList,
     HennaItemInfo { symbol_id: i32 },
@@ -277,6 +279,8 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         NetCommand::ValidateInVehicle { vehicle_id, position, heading } => {
             Some(hw::validate_position(*position, *heading, *vehicle_id))
         }
+        NetCommand::ExRequestTeleport { id } => Some(l2_net::game::classic_world::ex_request_teleport(*id)),
+        NetCommand::Say { text, kind, target } if l2_dat::classic_protocol().is_some() => Some(l2_net::game::classic_world::say2(text, *kind, target)),
         NetCommand::Say { text, kind, target } => Some(hw::say2(text, *kind, target)),
         NetCommand::Action { object_id, origin, shift } => Some(hw::action(*object_id, *origin, *shift)),
         NetCommand::AttackRequest { object_id, origin, shift } => Some(hw::attack_request(*object_id, *origin, *shift)),
@@ -384,6 +388,7 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         }
         NetCommand::GiveNickName { target, title } => Some(hw::request_give_nick_name(target, title)),
         NetCommand::Block { kind, name } => Some(hw::request_block(*kind, name)),
+        NetCommand::MakeMacro(entry) if l2_dat::classic_protocol().is_some() => Some(l2_net::game::classic_world::request_make_macro(entry)),
         NetCommand::MakeMacro(entry) => Some(hw::request_make_macro(entry)),
         NetCommand::DeleteMacro { id } => Some(hw::request_delete_macro(*id)),
         NetCommand::RequestMagicSkillList { first, second, third } => {
@@ -403,6 +408,9 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         NetCommand::CrystallizeItem { object_id, count } => Some(hw::request_crystallize_item(*object_id, *count)),
         NetCommand::EnchantItem { object_id } => Some(hw::request_enchant_item(*object_id, 0)),
         NetCommand::PreviewItem { header, list_id, items } => Some(hw::request_preview_item(*header, *list_id, items)),
+        NetCommand::MultiSellChoose { list_id, entry_id, amount } if l2_dat::classic_protocol().is_some() => {
+            Some(l2_net::game::classic_world::multi_sell_choose(*list_id, *entry_id, i64::from(*amount)))
+        }
         NetCommand::MultiSellChoose { list_id, entry_id, amount } => {
             Some(hw::multi_sell_choose(*list_id, *entry_id, *amount))
         }
@@ -685,6 +693,7 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::ExPledgeCrestLarge { crest_id } => Some(request_ex_pledge_crest_large(*crest_id)),
         NetCommand::ExSetPledgeCrestLarge { data } => Some(request_ex_set_pledge_crest_large(data)),
         NetCommand::Raw(body) => Some(body.clone()),
+        NetCommand::ExRequestTeleport { id } => Some(l2_net::game::classic_world::ex_request_teleport(*id)),
         NetCommand::Select(_) | NetCommand::SelectTransfer { .. } | NetCommand::Logout | NetCommand::Shutdown | NetCommand::ChooseServer(_) | NetCommand::NoticeAnswer(_) | NetCommand::CardAnswer(_) | NetCommand::SurrenderPledgeWar { .. } | NetCommand::PartyLootModification { .. } | NetCommand::AnswerPartyLootModification { .. } => None,
     }
 }

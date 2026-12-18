@@ -11,6 +11,7 @@ mod joystick;
 mod hud_icons;
 mod hud_layout;
 mod platform;
+mod teleport_list;
 mod mobile_hud;
 mod npc_html;
 mod interlude_script;

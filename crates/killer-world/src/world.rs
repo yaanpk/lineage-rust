@@ -959,6 +959,8 @@ pub enum WorldEvent {
     PackageToList(PackageToList),
     PackageSendableList(PackageSendableList),
     MultiSellList(MultiSellList),
+    /// Classic `ExShowTeleportUi`: open the teleport window.
+    ShowTeleportUi,
     ShowTownMap(ShowTownMap),
     HennaEquipList(HennaEquipList),
     HennaItemInfo(HennaItemInfo),
@@ -1033,6 +1035,10 @@ impl MacroList {
     /// pacote é uma inclusão, uma alteração ou uma remoção, e é o que falta pra tratar a remoção
     /// de um macro sem depender do `total_count`.
     fn apply(&mut self, list: &SendMacroList) {
+        if list.flag == l2_net::game::classic_world::MACRO_DELETED {
+            self.macros.retain(|known| list.macros.iter().all(|gone| gone.id != known.id));
+            return;
+        }
         self.revision = list.revision;
         self.total_count = list.total_count;
         if list.total_count == 0 {
@@ -1241,6 +1247,24 @@ impl World {
                 self.clock = Some(GameClock::new(time.minutes, time.ratio, Instant::now()));
             }
             _ => {}
+        }
+    }
+
+    /// Classic sends no paperdoll of the player's own and only sometimes a UserInfo after an
+    /// equip, so the worn look follows the inventory at once.
+    fn refresh_classic_look(&mut self) {
+        if l2_dat::classic_protocol().is_none() {
+            return;
+        }
+        let paperdoll = l2_net::game::classic_world::paperdoll_from_items(self.inventory.items.iter());
+        if paperdoll == self.paperdoll {
+            return;
+        }
+        let played = crate::equip_sound::diff(&self.paperdoll, &paperdoll, &mut self.equip_entries);
+        self.effects.equip_sounds.extend(played);
+        self.paperdoll = paperdoll;
+        if let Some(EntityKind::Player { equipped, .. }) = self.me.as_mut().map(|me| &mut me.kind) {
+            *equipped = l2_net::game::packets::visible_equipment(&paperdoll);
         }
     }
 
@@ -1548,8 +1572,14 @@ impl World {
                 }
             }
             WorldEvent::SendMacroList(list) => self.macros.apply(list),
-            WorldEvent::ItemList(list) => self.inventory.apply_list(list),
-            WorldEvent::InventoryUpdate(update) => self.inventory.apply_update(update),
+            WorldEvent::ItemList(list) => {
+                self.inventory.apply_list(list);
+                self.refresh_classic_look();
+            }
+            WorldEvent::InventoryUpdate(update) => {
+                self.inventory.apply_update(update);
+                self.refresh_classic_look();
+            }
             WorldEvent::EquipUpdate(update) => self.inventory.apply_equip(update),
             WorldEvent::ShortCutInit(init) => {
                 self.shortcuts = init.shortcuts.clone();
@@ -2114,6 +2144,7 @@ impl World {
             WorldEvent::PetInventoryUpdate(update) => self.pet_inventory.apply_update(update),
             WorldEvent::PackageToList(list) => self.windows.package_targets = Some(list.clone()),
             WorldEvent::PackageSendableList(list) => self.windows.package_items = Some(list.clone()),
+            WorldEvent::ShowTeleportUi => self.windows.teleport_ui = true,
             WorldEvent::MultiSellList(list) => {
                 if let Err(error) = self.windows.multisell.get_or_insert_default().receive(list) {
                     log::warn!("multisell: oferta {} excede os 50 slots de produto do C4", error.entry_id);

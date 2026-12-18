@@ -648,6 +648,8 @@ pub struct Windows {
     pub board: Option<ShowBoard>,
     pub chosen_item_id: Option<i32>,
     pub quests: Vec<QuestState>,
+    /// The server asked for the Classic teleport window (`ExShowTeleportUi`).
+    pub teleport_ui: bool,
     pub enchant_result: Option<i32>,
     pub learnable: Option<AcquireSkillList>,
     pub skill_info: Option<AcquireSkillInfo>,

@@ -1819,7 +1819,7 @@ pub fn read_package_sendable_list(body: &[u8]) -> Result<PackageSendableList> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultiSellProduct {
-    pub item_id: i16,
+    pub item_id: i32,
     pub body_part: i32,
     pub type2: i16,
     pub count: i32,
@@ -1828,7 +1828,7 @@ pub struct MultiSellProduct {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultiSellIngredient {
-    pub item_id: i16,
+    pub item_id: i32,
     pub type2: i16,
     pub count: i32,
     pub enchant: i16,
@@ -1869,7 +1869,7 @@ pub fn read_multi_sell_list(body: &[u8]) -> Result<MultiSellList> {
         let products_len = counted(&r, product_count as i32, 14)?;
         let mut products = Vec::with_capacity(products_len);
         for _ in 0..products_len {
-            let item_id = r.read_h()? as i16;
+            let item_id = i32::from(r.read_h()?);
             let body_part = r.read_d()?;
             let type2 = r.read_h()? as i16;
             let count = r.read_d()?;
@@ -1879,7 +1879,7 @@ pub fn read_multi_sell_list(body: &[u8]) -> Result<MultiSellList> {
         let ingredients_len = counted(&r, ingredient_count as i32, 10)?;
         let mut ingredients = Vec::with_capacity(ingredients_len);
         for _ in 0..ingredients_len {
-            let item_id = r.read_h()? as i16;
+            let item_id = i32::from(r.read_h()?);
             let type2 = r.read_h()? as i16;
             let count = r.read_d()?;
             let enchant = r.read_h()? as i16;

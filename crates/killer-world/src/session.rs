@@ -420,7 +420,10 @@ impl Session {
             cw::OP_MY_TARGET_SELECTED => world(cw::read_my_target_selected(body).map(WorldEvent::MyTargetSelected)),
             hw::OP_NPC_HTML_MESSAGE => world(c4::read_npc_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_ACQUIRE_SKILL_LIST => world(cw::read_acquire_skill_list(body).map(WorldEvent::AcquireSkillList)),
+            cw::OP_MULTI_SELL_LIST => world(cw::read_multi_sell_list(body).map(WorldEvent::MultiSellList)),
+            cw::OP_MACRO_LIST => world(cw::read_macro_list(body).map(WorldEvent::SendMacroList)),
             cw::OP_QUEST_LIST => world(cw::read_quest_list(body).map(WorldEvent::QuestList)),
+            cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_SHOW_TELEPORT_UI) => (Some(SessionEvent::World(WorldEvent::ShowTeleportUi)), Vec::new(), None),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_NPC_QUEST_HTML_MESSAGE) => world(cw::read_npc_quest_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_EX => {
                 if first_unread(0xfe00_0000 | u32::from(cw::ex_opcode(body).unwrap_or(0))) {

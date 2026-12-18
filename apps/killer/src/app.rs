@@ -1559,6 +1559,8 @@ impl App {
                     self.send(command);
                 }
                 crate::mobile_hud::HudOut::Immersive(on) => crate::platform::set_immersive(on),
+                crate::mobile_hud::HudOut::CloseShop => self.world.windows.multisell = None,
+                crate::mobile_hud::HudOut::TeleportShown => self.world.windows.teleport_ui = false,
                 crate::mobile_hud::HudOut::Quit => {
                     log::info!("HUD mobile: sair do jogo");
                     self.quit = true;

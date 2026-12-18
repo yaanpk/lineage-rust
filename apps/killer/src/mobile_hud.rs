@@ -24,6 +24,10 @@ pub enum HudOut {
     CloseHtml,
     /// "Sair do jogo" in the system menu.
     Quit,
+    /// The shop window closed: forget the list.
+    CloseShop,
+    /// The teleport window was opened: clear the server's request so it can come again.
+    TeleportShown,
     /// The attack / next target / pick up buttons.
     Button(crate::touch_hud::Button),
     /// The padlock: true hides the phone's status and navigation bars (game only).
@@ -44,6 +48,12 @@ enum Panel {
     Clan,
     Map,
     System,
+    /// A multisell shop the server opened.
+    Shop,
+    /// Making, editing and using macros (Alt+R on the PC).
+    Macros,
+    /// The Classic teleport window a gatekeeper opened.
+    Teleport,
 }
 
 #[path = "mobile_windows.rs"]
@@ -73,6 +83,17 @@ pub struct MobileHud {
     action_tab: usize,
     /// The slot picked in the open window, for the bar under its grid.
     picked: Option<Picked>,
+    /// The shop's picked offer, how many, and the list last opened by itself.
+    shop_pick: Option<i32>,
+    shop_amount: i32,
+    shop_seen: Option<(i32, usize)>,
+    teleport_tab: usize,
+    teleport_pick: Option<i32>,
+    macro_pick: Option<i32>,
+    /// The macro being made or edited.
+    macro_edit: Option<l2_net::game::packets::Macro>,
+    /// Choosing a skill to add to the macro being edited.
+    macro_skill_picker: bool,
     /// Where the player put each part, and the file it is saved in (next to the client).
     layout: HudLayout,
     layout_path: Option<std::path::PathBuf>,
@@ -117,6 +138,14 @@ impl Default for MobileHud {
             skill_tab: 0,
             action_tab: 0,
             picked: None,
+            shop_pick: None,
+            shop_amount: 1,
+            shop_seen: None,
+            teleport_tab: 0,
+            teleport_pick: None,
+            macro_pick: None,
+            macro_edit: None,
+            macro_skill_picker: false,
             layout: HudLayout::default(),
             layout_path: None,
             editor: None,
@@ -171,7 +200,7 @@ impl MobileHud {
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        self.chat_open
+        self.chat_open || self.macro_edit.is_some()
     }
 
     fn covers(&self, ctx: &egui::Context, pos: Pos2) -> bool {
@@ -201,6 +230,20 @@ impl MobileHud {
             self.editor_panel(ctx, screen);
             return;
         }
+        let shop = view.world.windows.multisell.as_ref().map(|s| (s.list_id, s.offers.len()));
+        if shop.is_some_and(|(list, _)| self.shop_seen.is_none_or(|(seen, _)| seen != list)) {
+            self.panel = Panel::Shop;
+            self.shop_pick = None;
+            self.pending.push(HudOut::CloseHtml);
+            self.shop_amount = 1;
+        }
+        self.shop_seen = shop;
+        if view.world.windows.teleport_ui {
+            self.panel = Panel::Teleport;
+            self.teleport_pick = None;
+            self.pending.push(HudOut::TeleportShown);
+            self.pending.push(HudOut::CloseHtml);
+        }
         match self.panel {
             Panel::Inventory => self.inventory_window(ctx, view, screen),
             Panel::Skills => self.skills_window(ctx, view, screen),
@@ -211,6 +254,9 @@ impl MobileHud {
             Panel::Clan => self.clan_window(ctx, view, screen),
             Panel::Map => self.map_window(ctx, view, screen),
             Panel::System => self.system_window(ctx, screen),
+            Panel::Shop => self.multisell_window(ctx, view, screen),
+            Panel::Macros => self.macros_window(ctx, view, screen),
+            Panel::Teleport => self.teleport_window(ctx, view, screen),
             Panel::None => {}
         }
         self.html_window(ctx, view, screen);
@@ -444,10 +490,12 @@ impl MobileHud {
                 }
                 match content {
                     Some(shortcut) => {
-                        if response.clicked()
-                            && let Some(command) = shortcut_command(shortcut.kind, self.ctrl, self.shift)
-                        {
-                            self.pending.push(HudOut::Net(command));
+                        if response.clicked() {
+                            match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl, self.shift)) {
+                                (_, Some(command)) => self.pending.push(HudOut::Net(command)),
+                                (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
+                                _ => {}
+                            }
                         }
                         if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
                             self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + index as i32 }));
@@ -649,7 +697,19 @@ impl MobileHud {
                         let close = glyph_button(ui, Glyph::Close, vec2(36.0, 30.0));
                         if send {
                             let text = std::mem::take(&mut self.chat_text);
-                            if !text.trim().is_empty() {
+                            let trimmed = text.trim();
+                            if let Some(command) = trimmed.strip_prefix("//") {
+                                // GM commands go as the PC client sends them: //name args → admin_name args.
+                                if !command.trim().is_empty() {
+                                    self.pending.push(HudOut::Net(NetCommand::BypassBuildCmd { command: command.trim().to_string() }));
+                                }
+                            } else if let Some(name) = trimmed.strip_prefix('"').or_else(|| trimmed.strip_prefix("/tell ")) {
+                                // "name message: a whisper, as on the PC.
+                                let (target, message) = name.split_once(' ').unwrap_or((name, ""));
+                                if !message.trim().is_empty() {
+                                    self.pending.push(HudOut::Net(NetCommand::Say { text: message.trim().to_string(), kind: 2, target: target.to_string() }));
+                                }
+                            } else if !trimmed.is_empty() {
                                 self.pending.push(HudOut::Net(NetCommand::Say { text, kind, target: String::new() }));
                             }
                             self.chat_open = false;
@@ -1110,7 +1170,10 @@ fn shortcut_label(view: &MobileView, kind: ShortcutKind) -> (String, Color32) {
             (format!("{name}{count}"), Color32::from_rgb(180, 230, 180))
         }
         ShortcutKind::Action { id } => (action_name(id), Color32::from_rgb(200, 210, 255)),
-        ShortcutKind::Macro { id } => (format!("Macro {id}"), Color32::from_gray(200)),
+        ShortcutKind::Macro { id } => {
+            let name = view.world.macros.macros.iter().find(|m| m.id == id).map_or_else(|| format!("Macro {id}"), |m| if m.acronym.is_empty() { m.name.clone() } else { m.acronym.clone() });
+            (name, Color32::from_rgb(255, 220, 140))
+        }
         ShortcutKind::Recipe { id } => (format!("Receita {id}"), Color32::from_gray(200)),
         ShortcutKind::Other { .. } => ("?".into(), Color32::from_gray(160)),
     }
@@ -1593,6 +1656,20 @@ mod preview {
                 .map(|(id, next_level, requirements)| l2_net::game::packets::LearnableSkill { id, next_level, max_level: next_level, sp_cost: 4300, requirements })
                 .to_vec(),
         });
+        if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "shop") {
+            let product = |item_id: i32, count: i32| l2_net::game::packets::MultiSellProduct { item_id, body_part: 0, type2: 0, count, enchant: 0 };
+            let cost = |item_id: i32, count: i32| l2_net::game::packets::MultiSellIngredient { item_id, type2: 4, count, enchant: 0 };
+            let mut shop = killer_world::multisell::MultiSellState::default();
+            shop.receive(&l2_net::game::packets::MultiSellList {
+                list_id: 9001, page: 1, finished: true, page_size: 40,
+                entries: [(2369, 1, 15000), (1060, 10, 400), (1835, 1000, 9000), (736, 5, 1500), (1146, 1, 32000)]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(item, count, price))| l2_net::game::packets::MultiSellEntry { entry_id: i as i32 + 1, stackable: 1, products: vec![product(item, count)], ingredients: vec![cost(57, price)] })
+                    .collect(),
+            }).unwrap();
+            world.windows.multisell = Some(shop);
+        }
         world.stats.load = 3120;
         world.stats.max_load = 69000;
         world.skills.extend([(16, 9), (56, 12), (99, 2), (130, 1), (1001, 3), (1011, 5)].map(|(id, level)| SkillEntry { id, level, passive: false }));
@@ -1698,6 +1775,25 @@ mod preview {
                 hud.panel = Panel::Skills;
                 hud.skill_tab = 2;
                 hud.picked = Some(Picked::Learn(1011));
+            }
+            Ok("teleport") => {
+                hud.panel = Panel::Teleport;
+                hud.teleport_pick = Some(25);
+            }
+            Ok("shop") => {
+                hud.shop_pick = Some(1);
+                hud.shop_amount = 3;
+            }
+            Ok("macros") => {
+                hud.panel = Panel::Macros;
+                hud.macro_edit = Some(l2_net::game::packets::Macro {
+                    id: 5, name: "Caçar".into(), description: String::new(), acronym: "CÇ".into(), icon: 1,
+                    commands: vec![
+                        l2_net::game::packets::MacroCommand { index: 1, kind: 3, skill_id: 0, shortcut_id: 0, command: "/nexttarget".into() },
+                        l2_net::game::packets::MacroCommand { index: 2, kind: 1, skill_id: 1177, shortcut_id: 0, command: String::new() },
+                        l2_net::game::packets::MacroCommand { index: 3, kind: 3, skill_id: 0, shortcut_id: 0, command: "/attack".into() },
+                    ],
+                });
             }
             Ok("actions") => hud.panel = Panel::Actions,
             Ok("menu") => hud.panel = Panel::Menu,

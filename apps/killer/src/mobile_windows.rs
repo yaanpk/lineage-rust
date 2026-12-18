@@ -488,6 +488,368 @@ impl MobileHud {
         }
     }
 
+    /// A shop of the multisell kind (the GM shop, most NPC shops on Classic): each offer is
+    /// what you get for what it takes; pick one, choose how many, trade.
+    pub(super) fn multisell_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let Some(shop) = view.world.windows.multisell.as_ref() else {
+            self.panel = Panel::None;
+            return;
+        };
+        let offers = &shop.offers;
+        let mut icon_names: Vec<i32> = offers.iter().flat_map(|o| o.products.iter().flatten().map(|p| p.item_id).chain(o.ingredients.iter().map(|i| i.item_id))).collect();
+        icon_names.sort_unstable();
+        icon_names.dedup();
+        let icons: std::collections::HashMap<i32, Option<egui::TextureId>> = icon_names.iter().map(|&id| (id, self.icon(item_icon_name(view.tables, id)))).collect();
+        let picked = self.shop_pick.and_then(|id| offers.iter().find(|o| o.entry_id == id));
+        let owned = |item_id: i32| -> i64 { view.world.inventory.items.iter().filter(|i| i.item_id == item_id).map(|i| i64::from(i.count)).sum() };
+        let mut amount = self.shop_amount.max(1);
+        let mut tapped = None;
+        let mut buy = false;
+        let width = (screen.width() * 0.7).clamp(320.0, 640.0);
+        let closed = Self::framed_window_wide(ctx, "m_win_shop", "Loja", screen, width, |ui| {
+            let list_h = ui.available_height() - if picked.is_some() { 92.0 } else { 26.0 };
+            egui::ScrollArea::vertical().id_salt("shop_list").max_height(list_h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if offers.is_empty() {
+                    ui.label(egui::RichText::new("Carregando a lista…").color(Color32::from_gray(160)));
+                }
+                for offer in offers {
+                    let Some(product) = offer.products.iter().flatten().next() else { continue };
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                    let on = picked.is_some_and(|p| p.entry_id == offer.entry_id);
+                    let p = ui.painter();
+                    p.rect(rect, CornerRadius::same(4), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
+                    let icon = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(36.0, 36.0));
+                    p.rect_filled(icon, CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
+                    if let Some(Some(texture)) = icons.get(&product.item_id) {
+                        p.image(*texture, icon.shrink(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    let enchant = if product.enchant > 0 { format!("+{} ", product.enchant) } else { String::new() };
+                    let count = if product.count > 1 { format!("  ×{}", group_digits(product.count)) } else { String::new() };
+                    p.text(pos2(icon.right() + 8.0, rect.top() + 8.0), Align2::LEFT_TOP, short(&format!("{enchant}{}{count}", item_name(view.tables, product.item_id)), 44), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
+                    // What it takes, small, under the name.
+                    let mut x = icon.right() + 8.0;
+                    for ingredient in offer.ingredients.iter().take(4) {
+                        let small = Rect::from_min_size(pos2(x, rect.bottom() - 19.0), vec2(15.0, 15.0));
+                        if let Some(Some(texture)) = icons.get(&ingredient.item_id) {
+                            p.image(*texture, small, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        let have = owned(ingredient.item_id) >= i64::from(ingredient.count);
+                        let text = format!("{} {}", group_digits(ingredient.count), short(&item_name(view.tables, ingredient.item_id), 18));
+                        let galley = p.layout_no_wrap(text, FontId::proportional(10.0), if have { Color32::from_gray(190) } else { Color32::from_rgb(220, 90, 80) });
+                        let w = galley.size().x;
+                        p.galley(pos2(small.right() + 3.0, small.top() + 1.0), galley, Color32::WHITE);
+                        x = small.right() + 3.0 + w + 10.0;
+                    }
+                    if response.clicked() {
+                        tapped = Some(offer.entry_id);
+                    }
+                }
+            });
+            if let Some(offer) = picked {
+                let product = offer.products.iter().flatten().next();
+                ui.add(egui::Separator::default().spacing(4.0));
+                let name = product.map(|p| item_name(view.tables, p.item_id)).unwrap_or_default();
+                let cost: Vec<String> = offer.ingredients.iter().map(|i| format!("{} {}", group_digits((i64::from(i.count) * i64::from(amount)).min(i64::from(i32::MAX)) as i32), item_name(view.tables, i.item_id))).collect();
+                ui.label(egui::RichText::new(short(&name, 50)).size(13.0).color(GOLD).strong());
+                ui.label(egui::RichText::new(short(&format!("Custa: {}", cost.join(", ")), 90)).size(10.5).color(Color32::from_gray(190)));
+                ui.horizontal(|ui| {
+                    if offer.stackable != 0 {
+                        for (label, delta) in [("−10", -10), ("−", -1)] {
+                            if text_button(ui, label, vec2(40.0, 32.0), false, PANEL) {
+                                amount = (amount + delta).max(1);
+                            }
+                        }
+                        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 32.0), Sense::hover());
+                        ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, amount.to_string(), FontId::proportional(14.0), Color32::WHITE);
+                        for (label, delta) in [("+", 1), ("+10", 10)] {
+                            if text_button(ui, label, vec2(40.0, 32.0), false, PANEL) {
+                                amount = (amount + delta).min(99_999);
+                            }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if text_button(ui, "Trocar", vec2(90.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
+                            buy = true;
+                        }
+                    });
+                });
+            } else {
+                hint(ui, "Toque num item para ver o preço e trocar.");
+            }
+        });
+        if let Some(id) = tapped {
+            if self.shop_pick != Some(id) {
+                amount = 1;
+            }
+            self.shop_pick = Some(id);
+        }
+        self.shop_amount = amount;
+        if buy && let Some(offer) = picked {
+            let amount = if offer.stackable != 0 { amount } else { 1 };
+            self.pending.push(HudOut::Net(NetCommand::MultiSellChoose { list_id: shop.list_id, entry_id: offer.entry_id, amount }));
+        }
+        if closed {
+            self.panel = Panel::None;
+            self.pending.push(HudOut::CloseShop);
+        }
+    }
+
+    /// The Classic teleport window (`ExShowTeleportUi`): the places, nearest first or by
+    /// name, with their price; pick one and go.
+    pub(super) fn teleport_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let here = view.world.me.as_ref().map(|me| (me.position.x, me.position.y));
+        let adena = view.world.inventory.items.iter().find(|i| i.item_id == ADENA_ID).map_or(0, |i| i.count);
+        let mut places: Vec<(i32, &str, i32, f32)> = crate::teleport_list::TELEPORTS
+            .iter()
+            .map(|&(id, name, price, x, y)| (id, name, price, here.map_or(0.0, |(hx, hy)| ((x as f32 - hx).powi(2) + (y as f32 - hy).powi(2)).sqrt())))
+            .collect();
+        let mut tab = self.teleport_tab;
+        if tab == 0 {
+            places.sort_by(|a, b| a.3.total_cmp(&b.3));
+        } else {
+            places.sort_by(|a, b| a.1.cmp(b.1));
+        }
+        let picked = self.teleport_pick.and_then(|id| crate::teleport_list::TELEPORTS.iter().find(|t| t.0 == id).copied());
+        let mut tapped = None;
+        let mut go = false;
+        let closed = Self::framed_window(ctx, "m_win_teleport", "Teleporte", screen, |ui| {
+            game_tabs(ui, "teleport", &mut tab, &["Mais perto", "Por nome"]);
+            let list_h = ui.available_height() - if picked.is_some() { 60.0 } else { 26.0 };
+            egui::ScrollArea::vertical().id_salt("teleport_list").max_height(list_h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
+                for (id, name, price, distance) in &places {
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                    let on = picked.is_some_and(|p| p.0 == *id);
+                    let p = ui.painter();
+                    p.rect(rect, CornerRadius::same(3), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
+                    p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, short(name, 40), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
+                    let cost = format!("{} adena", group_digits(*price));
+                    p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, cost, FontId::proportional(11.5), if *price > adena { Color32::from_rgb(220, 90, 80) } else { GOLD });
+                    if here.is_some() && tab == 0 {
+                        p.text(rect.right_center() - vec2(110.0, 0.0), Align2::RIGHT_CENTER, format!("{:.0} m", distance / 50.0), FontId::proportional(10.0), Color32::from_gray(140));
+                    }
+                    if response.clicked() {
+                        tapped = Some(*id);
+                    }
+                }
+            });
+            match picked {
+                Some((_, name, price, _, _)) => {
+                    let line = format!("{} adena · você tem {}", group_digits(price), group_digits(adena));
+                    go = detail_bar(ui, None, name, &line, &["Teleportar"]).is_some();
+                }
+                None => hint(ui, "Toque num lugar e depois em Teleportar."),
+            }
+        });
+        self.teleport_tab = tab;
+        if let Some(id) = tapped {
+            self.teleport_pick = Some(id);
+        }
+        if go && let Some((id, ..)) = picked {
+            self.pending.push(HudOut::Net(NetCommand::ExRequestTeleport { id }));
+            self.panel = Panel::None;
+        }
+        if closed {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Macros (Alt+R): the list with use / shortcut / edit / delete, and the editor — a name,
+    /// a short label for the shortcut, and lines that are either text commands (/target
+    /// name, /attack, //admin, chat) or skills.
+    pub(super) fn macros_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let macros = view.world.macros.macros.clone();
+        let mut closed_editor = false;
+        let mut save = None;
+        let mut action = None;
+        let mut tapped = None;
+        let active: Vec<(i32, i32)> = view.world.skills.iter().filter(|s| !s.passive).map(|s| (s.id, s.level)).collect();
+        let skill_icons: Vec<Option<egui::TextureId>> = active.iter().map(|&(id, level)| self.icon(skill_icon_name(view.tables, id, level))).collect();
+        let picked = self.macro_pick.and_then(|id| macros.iter().find(|m| m.id == id)).cloned();
+        let mut editing = self.macro_edit.take();
+        let mut picker = self.macro_skill_picker;
+        let closed = Self::framed_window(ctx, "m_win_macros", "Macros", screen, |ui| {
+            if let Some(draft) = editing.as_mut() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Nome").size(12.0).color(GOLD));
+                    ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(150.0).char_limit(12).font(FontId::proportional(14.0)));
+                    ui.label(egui::RichText::new("Sigla").size(12.0).color(GOLD));
+                    ui.add(egui::TextEdit::singleline(&mut draft.acronym).desired_width(60.0).char_limit(4).font(FontId::proportional(14.0)));
+                });
+                ui.add(egui::Separator::default().spacing(4.0));
+                let list_h = ui.available_height() - if picker { 140.0 } else { 80.0 };
+                let mut remove = None;
+                egui::ScrollArea::vertical().id_salt("macro_lines").max_height(list_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                    if draft.commands.is_empty() {
+                        ui.label(egui::RichText::new("Sem linhas ainda. Toque em + Texto ou + Skill.").size(11.5).color(Color32::from_gray(160)));
+                    }
+                    for (i, command) in draft.commands.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{}.", i + 1)).size(12.0).color(Color32::from_gray(150)));
+                            if command.kind == 1 {
+                                ui.label(egui::RichText::new(format!("Skill: {}", skill_name(view.tables, command.skill_id, 1))).size(13.0).color(Color32::from_rgb(200, 220, 255)));
+                                ui.add_space((ui.available_width() - 40.0).max(0.0));
+                            } else {
+                                ui.add(egui::TextEdit::singleline(&mut command.command).desired_width(ui.available_width() - 44.0).hint_text("/target nome, /attack, //comando ou texto").font(FontId::proportional(13.0)));
+                            }
+                            if glyph_button(ui, Glyph::Close, vec2(34.0, 28.0)) {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                });
+                if let Some(i) = remove {
+                    draft.commands.remove(i);
+                }
+                if picker {
+                    egui::ScrollArea::horizontal().id_salt("macro_skill_pick").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (k, &(id, _)) in active.iter().enumerate() {
+                                if slot(ui, skill_icons[k], &skill_name(view.tables, id, 1), false).clicked() && draft.commands.len() < 12 {
+                                    draft.commands.push(l2_net::game::packets::MacroCommand { index: 0, kind: 1, skill_id: id, shortcut_id: 0, command: String::new() });
+                                    picker = false;
+                                }
+                            }
+                        });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if text_button(ui, "+ Texto", vec2(80.0, 32.0), false, PANEL) && draft.commands.len() < 12 {
+                        draft.commands.push(l2_net::game::packets::MacroCommand { index: 0, kind: 3, skill_id: 0, shortcut_id: 0, command: String::new() });
+                    }
+                    if text_button(ui, "+ Skill", vec2(80.0, 32.0), picker, PANEL) {
+                        picker = !picker;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if text_button(ui, "Salvar", vec2(80.0, 32.0), false, Color32::from_rgb(40, 90, 55)) {
+                            save = Some(draft.clone());
+                        }
+                        if text_button(ui, "Cancelar", vec2(84.0, 32.0), false, PANEL) {
+                            closed_editor = true;
+                        }
+                    });
+                });
+                return;
+            }
+            let list_h = ui.available_height() - 64.0;
+            egui::ScrollArea::vertical().id_salt("macro_list").max_height(list_h.max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if macros.is_empty() {
+                    ui.label(egui::RichText::new("Nenhum macro. Toque em Novo para criar.").color(Color32::from_gray(160)));
+                }
+                for m in &macros {
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let on = picked.as_ref().is_some_and(|p| p.id == m.id);
+                    let p = ui.painter();
+                    p.rect(rect, CornerRadius::same(3), if on { Color32::from_rgb(64, 50, 28) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
+                    let badge = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(30.0, 30.0));
+                    p.rect(badge, CornerRadius::same(3), Color32::from_rgb(60, 44, 20), Stroke::new(1.0, GOLD), egui::StrokeKind::Inside);
+                    p.text(badge.center(), Align2::CENTER_CENTER, short(&m.acronym, 4), FontId::proportional(10.5), Color32::WHITE);
+                    p.text(pos2(badge.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, short(&m.name, 30), FontId::proportional(13.5), Color32::from_rgb(240, 230, 210));
+                    p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{} linha(s)", m.commands.len()), FontId::proportional(10.5), Color32::from_gray(150));
+                    if response.clicked() {
+                        tapped = Some(m.id);
+                    }
+                }
+            });
+            ui.add(egui::Separator::default().spacing(4.0));
+            ui.horizontal(|ui| {
+                if text_button(ui, "Novo", vec2(70.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
+                    action = Some(0);
+                }
+                if picked.is_some() {
+                    for (i, label) in ["Usar", "Atalho", "Editar", "Apagar"].iter().enumerate() {
+                        if text_button(ui, label, vec2(70.0, 34.0), false, if i == 3 { Color32::from_rgb(110, 34, 28) } else { PANEL }) {
+                            action = Some(i + 1);
+                        }
+                    }
+                }
+            });
+        });
+        self.macro_skill_picker = picker;
+        if let Some(id) = tapped {
+            self.macro_pick = Some(id);
+        }
+        if let Some(mut draft) = save {
+            draft.commands.retain(|c| c.kind != 3 || !c.command.trim().is_empty());
+            for (i, command) in draft.commands.iter_mut().enumerate() {
+                command.index = i as u8 + 1;
+            }
+            if draft.name.trim().is_empty() {
+                draft.name = "Macro".into();
+            }
+            if draft.acronym.trim().is_empty() {
+                draft.acronym = draft.name.chars().take(2).collect::<String>().to_uppercase();
+            }
+            self.pending.push(HudOut::Net(NetCommand::MakeMacro(Box::new(draft))));
+            editing = None;
+        }
+        if closed_editor {
+            editing = None;
+        }
+        match (action, picked) {
+            (Some(0), _) => editing = Some(l2_net::game::packets::Macro { id: 0, name: String::new(), description: String::new(), acronym: String::new(), icon: 1, commands: Vec::new() }),
+            (Some(1), Some(m)) => self.run_macro(view, m.id),
+            (Some(2), Some(m)) => self.add_shortcut(view, 4, m.id, 0),
+            (Some(3), Some(m)) => editing = Some(m),
+            (Some(4), Some(m)) => {
+                self.pending.push(HudOut::Net(NetCommand::DeleteMacro { id: m.id }));
+                self.macro_pick = None;
+            }
+            _ => {}
+        }
+        self.macro_edit = editing;
+        if closed {
+            self.macro_edit = None;
+            self.panel = Panel::None;
+        }
+    }
+
+    /// Runs a macro the way the PC client does, on the client: each line in turn.
+    pub(super) fn run_macro(&mut self, view: &MobileView, id: i32) {
+        let Some(m) = view.world.macros.macros.iter().find(|m| m.id == id).cloned() else { return };
+        for command in &m.commands {
+            match command.kind {
+                1 => self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: command.skill_id, ctrl: self.ctrl, shift: self.shift })),
+                2 => self.pending.push(HudOut::Net(NetCommand::UseAction { id: command.skill_id, ctrl: self.ctrl, shift: self.shift })),
+                3 => self.run_text(view, &command.command),
+                5 => {
+                    if let Some(item) = view.world.inventory.items.iter().find(|i| i.item_id == command.skill_id || i.object_id == command.skill_id) {
+                        self.pending.push(HudOut::Net(NetCommand::UseItem { object_id: item.object_id, ctrl: false }));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// One text line of a macro: the slash commands the phone knows, //admin, or chat.
+    fn run_text(&mut self, view: &MobileView, line: &str) {
+        let line = line.trim();
+        let (word, rest) = line.split_once(' ').map_or((line, ""), |(w, r)| (w, r.trim()));
+        match word.to_ascii_lowercase().as_str() {
+            "" => {}
+            w if w.starts_with("//") => self.pending.push(HudOut::Net(NetCommand::BypassBuildCmd { command: line[2..].trim().to_string() })),
+            "/target" => {
+                if let Some(entity) = view.world.entities.values().find(|e| e.name.eq_ignore_ascii_case(rest)) {
+                    let origin = view.world.me.as_ref().map_or([0; 3], |me| [me.position.x as i32, me.position.y as i32, me.position.z as i32]);
+                    self.pending.push(HudOut::Net(NetCommand::Action { object_id: entity.object_id, origin, shift: false }));
+                }
+            }
+            "/attack" => self.pending.push(HudOut::Button(crate::touch_hud::Button::Attack)),
+            "/pickup" => self.pending.push(HudOut::Button(crate::touch_hud::Button::Pickup)),
+            "/nexttarget" | "/targetnext" => self.pending.push(HudOut::Button(crate::touch_hud::Button::Target)),
+            "/sit" => self.pending.push(HudOut::Net(NetCommand::ChangeWaitType { standing: false })),
+            "/stand" => self.pending.push(HudOut::Net(NetCommand::ChangeWaitType { standing: true })),
+            "/useskill" => {
+                if let Some(skill) = view.world.skills.iter().find(|s| skill_name(view.tables, s.id, s.level).eq_ignore_ascii_case(rest)) {
+                    self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: skill.id, ctrl: self.ctrl, shift: self.shift }));
+                }
+            }
+            "/cancel" => self.pending.push(HudOut::Net(NetCommand::TargetCancel)),
+            _ => self.pending.push(HudOut::Net(NetCommand::Say { text: line.to_string(), kind: 0, target: String::new() })),
+        }
+    }
+
     /// Alt+U: the quests in progress, by the names in `QuestName`.
     pub(super) fn quests_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let mut tab = 0;
@@ -617,6 +979,7 @@ impl MobileHud {
         let locked = !self.layout.show_system_bars;
         let closed = Self::framed_window(ctx, "m_win_system", "Sistema", screen, |ui| {
             let entries = [
+                ("Macros", "criar, editar e usar macros (Alt+R)"),
                 ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela"),
                 (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular"),
                 ("Reiniciar", "volta para a seleção de personagem"),
@@ -635,9 +998,10 @@ impl MobileHud {
             }
         });
         match chosen {
-            Some(0) => self.start_editing(),
-            Some(1) => self.toggle_lock(),
-            Some(2) => {
+            Some(0) => self.open_panel(Panel::Macros),
+            Some(1) => self.start_editing(),
+            Some(2) => self.toggle_lock(),
+            Some(3) => {
                 self.pending.push(HudOut::Net(NetCommand::Restart));
                 self.panel = Panel::None;
             }

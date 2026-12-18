@@ -322,7 +322,7 @@ mod tests {
             };
             Some(MultiSellEntry {
                 entry_id: i32::try_from(*id).unwrap(), stackable: 1,
-                products: vec![MultiSellProduct { item_id, type2: 5, body_part: 0, count: 1, enchant: 0 }],
+                products: vec![MultiSellProduct { item_id: item_id.into(), type2: 5, body_part: 0, count: 1, enchant: 0 }],
                 ingredients: vec![MultiSellIngredient { item_id: 57, type2: 4, count: 100, enchant: 0 }],
             })
         }).collect();
