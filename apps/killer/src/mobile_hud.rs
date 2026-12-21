@@ -120,6 +120,7 @@ pub struct MobileHud {
     macro_edit: Option<l2_net::game::packets::Macro>,
     /// Choosing a skill to add to the macro being edited.
     macro_skill_picker: bool,
+    macro_icon_picker: bool,
     petition_text: String,
     /// Where the player put each part, and the file it is saved in (next to the client).
     layout: HudLayout,
@@ -173,6 +174,7 @@ impl Default for MobileHud {
             macro_pick: None,
             macro_edit: None,
             macro_skill_picker: false,
+            macro_icon_picker: false,
             petition_text: String::new(),
             layout: HudLayout::default(),
             layout_path: None,
@@ -533,6 +535,12 @@ impl MobileHud {
                     && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id).filter(|i| i.count > 1)
                 {
                     outlined_text(p, pos2(c.x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, &item.count.to_string(), 9.5);
+                }
+                // A macro shows its short name over its icon, as on the PC.
+                if let Some(ShortcutKind::Macro { id }) = content.map(|s| s.kind)
+                    && let Some(m) = view.world.macros.macros.iter().find(|m| m.id == id)
+                {
+                    outlined_text(p, c, Align2::CENTER_CENTER, &m.acronym, 11.0);
                 }
                 match content {
                     Some(shortcut) => {
@@ -1219,6 +1227,7 @@ impl MobileHud {
             ShortcutKind::Skill { skill_id, level } => skill_icon_name(view.tables, skill_id, level),
             ShortcutKind::Item { object_id } => view.world.inventory.items.iter().find(|i| i.object_id == object_id).and_then(|i| item_icon_name(view.tables, i.item_id)),
             ShortcutKind::Action { id } => action_icon_name(view.tables, id),
+            ShortcutKind::Macro { id } => view.world.macros.macros.iter().find(|m| m.id == id).map(|m| macro_icon_name(m.icon)),
             _ => None,
         };
         self.icon(name)
@@ -1343,6 +1352,16 @@ fn action_icon_name(tables: Option<&DatTables>, id: i32) -> Option<String> {
     let action = tables?.actions.iter().find(|a| a.id as i32 == id)?;
     (!action.icon.is_empty()).then(|| action.icon.clone())
 }
+
+/// The macro icon the PC client draws for icon number `icon` (1–105; 0 reads as 1).
+pub(crate) fn macro_icon_name(icon: u8) -> String {
+    match icon.max(1) {
+        n @ 1..=7 => format!("L2UI.MacroWnd.Macro_Icon{n}"),
+        n => format!("L2UI.MacroWnd.MACRO_ICON{}", n.min(MACRO_ICONS)),
+    }
+}
+
+pub(crate) const MACRO_ICONS: u8 = 105;
 
 /// The client's own menu icons; the art fills the top left 36 of the 64 pixels.
 const MENU_ICON_UV: f32 = 36.0 / 64.0;
@@ -1903,8 +1922,9 @@ mod preview {
             }
             Ok("macros") => {
                 hud.panel = Panel::Macros;
+                hud.macro_icon_picker = true;
                 hud.macro_edit = Some(l2_net::game::packets::Macro {
-                    id: 5, name: "Caçar".into(), description: String::new(), acronym: "CÇ".into(), icon: 1,
+                    id: 5, name: "Caçar".into(), description: String::new(), acronym: "CÇ".into(), icon: 12,
                     commands: vec![
                         l2_net::game::packets::MacroCommand { index: 1, kind: 3, skill_id: 0, shortcut_id: 0, command: "/nexttarget".into() },
                         l2_net::game::packets::MacroCommand { index: 2, kind: 1, skill_id: 1177, shortcut_id: 0, command: String::new() },

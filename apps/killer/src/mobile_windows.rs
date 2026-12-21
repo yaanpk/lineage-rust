@@ -111,10 +111,8 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 impl MobileHud {
     /// The main menu: the PC client's menu icons, each with its hotkey.
     pub(super) fn main_menu_window(&mut self, ctx: &egui::Context, screen: Rect) {
-        const ENTRIES: [(&str, &str, &str, Panel); 8] = [
-            ("Personagem", "Alt+T", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Character", Panel::Character),
-            ("Inventário", "Alt+V", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Inventory", Panel::Inventory),
-            ("Habilidades", "Alt+K", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Skill", Panel::Skills),
+        // Personagem, Inventário and Habilidades have their own buttons on the HUD.
+        const ENTRIES: [(&str, &str, &str, Panel); 5] = [
             ("Ações", "Alt+C", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Action", Panel::Actions),
             ("Missões", "Alt+U", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Quest", Panel::Quests),
             ("Clã", "Alt+N", "L2UI_CT1.Icon.Icon_DF_MenuWnd_Clan", Panel::Clan),
@@ -123,12 +121,14 @@ impl MobileHud {
         ];
         let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.2.to_string()))).collect();
         let mut open = None;
-        let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
+        let closed = Self::framed_window_sized(ctx, "m_win_menu", "Menu", screen, 340.0, 290.0, |ui| {
             let width = ui.available_width();
-            let (w, h, gap) = ((width - 3.0 * 8.0) / 4.0, 86.0, 8.0);
-            let (area, _) = ui.allocate_exact_size(vec2(width, 2.0 * h + gap), Sense::hover());
+            const COLUMNS: usize = 3;
+            let (w, h, gap) = ((width - (COLUMNS - 1) as f32 * 8.0) / COLUMNS as f32, 86.0, 8.0);
+            let rows = ENTRIES.len().div_ceil(COLUMNS);
+            let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (h + gap) - gap), Sense::hover());
             for (i, (label, key, _, panel)) in ENTRIES.iter().enumerate() {
-                let rect = Rect::from_min_size(area.min + vec2((i % 4) as f32 * (w + gap), (i / 4) as f32 * (h + gap)), vec2(w, h));
+                let rect = Rect::from_min_size(area.min + vec2((i % COLUMNS) as f32 * (w + gap), (i / COLUMNS) as f32 * (h + gap)), vec2(w, h));
                 let response = ui.interact(rect, egui::Id::new(("m_main_menu", i)), Sense::click());
                 let p = ui.painter();
                 let down = response.is_pointer_button_down_on();
@@ -667,15 +667,47 @@ impl MobileHud {
         let skill_icons: Vec<Option<egui::TextureId>> = active.iter().map(|&(id, level)| self.icon(skill_icon_name(view.tables, id, level))).collect();
         let picked = self.macro_pick.and_then(|id| macros.iter().find(|m| m.id == id)).cloned();
         let mut editing = self.macro_edit.take();
+        let list_icons: std::collections::HashMap<u8, Option<egui::TextureId>> = macros.iter().map(|m| m.icon).chain(editing.as_ref().map(|d| d.icon)).map(|i| (i, self.icon(Some(macro_icon_name(i))))).collect();
+        let mut icon_picker = self.macro_icon_picker;
+        let all_icons: Vec<Option<egui::TextureId>> = if icon_picker { (1..=MACRO_ICONS).map(|i| self.icon(Some(macro_icon_name(i)))).collect() } else { Vec::new() };
         let mut picker = self.macro_skill_picker;
         let closed = Self::framed_window(ctx, "m_win_macros", "Macros", screen, |ui| {
             if let Some(draft) = editing.as_mut() {
                 ui.horizontal(|ui| {
+                    // The icon, as on the PC: tap to choose another.
+                    let (rect, response) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                    if let Some(Some(texture)) = list_icons.get(&draft.icon) {
+                        ui.painter().image(*texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    outlined_text(ui.painter(), rect.center(), Align2::CENTER_CENTER, &draft.acronym, 10.0);
+                    ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(if icon_picker { 2.0 } else { 1.0 }, GOLD), egui::StrokeKind::Inside);
+                    if response.clicked() {
+                        icon_picker = !icon_picker;
+                    }
                     ui.label(egui::RichText::new("Nome").size(12.0).color(GOLD));
                     ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(150.0).char_limit(12).font(FontId::proportional(14.0)));
                     ui.label(egui::RichText::new("Sigla").size(12.0).color(GOLD));
                     ui.add(egui::TextEdit::singleline(&mut draft.acronym).desired_width(60.0).char_limit(4).font(FontId::proportional(14.0)));
                 });
+                if icon_picker {
+                    egui::ScrollArea::horizontal().id_salt("macro_icon_pick").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (k, texture) in all_icons.iter().enumerate() {
+                                let (rect, response) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                                if let Some(texture) = texture {
+                                    ui.painter().image(*texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                if draft.icon == k as u8 + 1 {
+                                    ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
+                                }
+                                if response.clicked() {
+                                    draft.icon = k as u8 + 1;
+                                    icon_picker = false;
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.add(egui::Separator::default().spacing(4.0));
                 let list_h = ui.available_height() - if picker { 140.0 } else { 80.0 };
                 let mut remove = None;
@@ -742,8 +774,15 @@ impl MobileHud {
                     let p = ui.painter();
                     p.rect(rect, CornerRadius::same(3), if on { Color32::from_rgb(64, 50, 28) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
                     let badge = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(30.0, 30.0));
-                    p.rect(badge, CornerRadius::same(3), Color32::from_rgb(60, 44, 20), Stroke::new(1.0, GOLD), egui::StrokeKind::Inside);
-                    p.text(badge.center(), Align2::CENTER_CENTER, short(&m.acronym, 4), FontId::proportional(10.5), Color32::WHITE);
+                    match list_icons.get(&m.icon).copied().flatten() {
+                        Some(texture) => {
+                            p.image(texture, badge, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            p.rect(badge, CornerRadius::same(3), Color32::from_rgb(60, 44, 20), Stroke::new(1.0, GOLD), egui::StrokeKind::Inside);
+                        }
+                    }
+                    outlined_text(p, badge.center(), Align2::CENTER_CENTER, &short(&m.acronym, 4), 10.5);
                     p.text(pos2(badge.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, short(&m.name, 30), FontId::proportional(13.5), Color32::from_rgb(240, 230, 210));
                     p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{} linha(s)", m.commands.len()), FontId::proportional(10.5), Color32::from_gray(150));
                     if response.clicked() {
@@ -766,6 +805,7 @@ impl MobileHud {
             });
         });
         self.macro_skill_picker = picker;
+        self.macro_icon_picker = icon_picker;
         if let Some(id) = tapped {
             self.macro_pick = Some(id);
         }
@@ -798,6 +838,9 @@ impl MobileHud {
             _ => {}
         }
         self.macro_edit = editing;
+        if self.macro_edit.is_none() {
+            self.macro_icon_picker = false;
+        }
         if closed {
             self.macro_edit = None;
             self.panel = Panel::None;
