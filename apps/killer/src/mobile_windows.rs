@@ -976,17 +976,74 @@ impl MobileHud {
         }
     }
 
-    /// Alt+X: the system menu.
+    /// Alt+X, like the PC client's: a narrow column of the client's own icons.
     pub(super) fn system_window(&mut self, ctx: &egui::Context, screen: Rect) {
+        const ENTRIES: [(&str, &str); 7] = [
+            ("Comunidade (Alt+B)", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Board"),
+            ("Macro (Alt+R)", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Macro"),
+            ("Ajuda", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Help"),
+            ("Petição", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Petition"),
+            ("Opções", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Option"),
+            ("Reiniciar", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_ReStart"),
+            ("Sair do jogo", "L2UI_CT1.SystemMenuWnd.SystemMenuWnd_df_Exit"),
+        ];
+        let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.1.to_string()))).collect();
+        let mut chosen = None;
+        let height = 62.0 + ENTRIES.len() as f32 * 42.0;
+        let closed = Self::framed_window_sized(ctx, "m_win_system", "Menu do sistema", screen, 250.0, height, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (i, (label, _)) in ENTRIES.iter().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                let p = ui.painter();
+                if response.is_pointer_button_down_on() {
+                    p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(70, 56, 32));
+                }
+                let icon = Rect::from_min_size(rect.min + vec2(2.0, 3.0), vec2(32.0, 32.0));
+                match icons[i] {
+                    Some(texture) => {
+                        // The art fills the top left 34 of the 64 pixels.
+                        p.image(texture, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(34.0 / 64.0, 34.0 / 64.0)), Color32::WHITE);
+                    }
+                    None => {
+                        p.rect_filled(icon, CornerRadius::same(4), Color32::from_rgb(40, 34, 26));
+                    }
+                }
+                p.text(pos2(icon.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, *label, FontId::proportional(14.0), Color32::from_rgb(240, 230, 210));
+                if response.clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+        match chosen {
+            Some(0) => {
+                self.pending.push(HudOut::Net(NetCommand::ShowBoard));
+                self.panel = Panel::None;
+            }
+            Some(1) => self.open_panel(Panel::Macros),
+            Some(2) => {
+                self.pending.push(HudOut::ShowHelp);
+                self.panel = Panel::None;
+            }
+            Some(3) => self.open_panel(Panel::Petition),
+            Some(4) => self.open_panel(Panel::Options),
+            Some(5) => {
+                self.pending.push(HudOut::Net(NetCommand::Restart));
+                self.panel = Panel::None;
+            }
+            Some(_) => self.pending.push(HudOut::Quit),
+            None if closed => self.panel = Panel::None,
+            None => {}
+        }
+    }
+
+    /// The phone's options: the HUD editor and the padlock.
+    pub(super) fn options_window(&mut self, ctx: &egui::Context, screen: Rect) {
         let mut chosen = None;
         let locked = !self.layout.show_system_bars;
-        let closed = Self::framed_window(ctx, "m_win_system", "Sistema", screen, |ui| {
+        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 320.0, 170.0, |ui| {
             let entries = [
-                ("Macros", "criar, editar e usar macros (Alt+R)"),
-                ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela"),
-                (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular"),
-                ("Reiniciar", "volta para a seleção de personagem"),
-                ("Sair do jogo", "fecha o app"),
+                ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela".to_string()),
+                (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular".to_string()),
             ];
             for (i, (label, line)) in entries.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
@@ -994,23 +1051,41 @@ impl MobileHud {
                 let down = response.is_pointer_button_down_on();
                 p.rect(rect, CornerRadius::same(5), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
                 p.text(rect.left_top() + vec2(12.0, 6.0), Align2::LEFT_TOP, *label, FontId::proportional(14.0), Color32::from_rgb(240, 230, 210));
-                p.text(rect.left_bottom() + vec2(12.0, -6.0), Align2::LEFT_BOTTOM, *line, FontId::proportional(10.0), Color32::from_gray(150));
+                p.text(rect.left_bottom() + vec2(12.0, -6.0), Align2::LEFT_BOTTOM, line, FontId::proportional(10.0), Color32::from_gray(150));
                 if response.clicked() {
                     chosen = Some(i);
                 }
             }
         });
         match chosen {
-            Some(0) => self.open_panel(Panel::Macros),
-            Some(1) => self.start_editing(),
-            Some(2) => self.toggle_lock(),
-            Some(3) => {
-                self.pending.push(HudOut::Net(NetCommand::Restart));
-                self.panel = Panel::None;
-            }
-            Some(_) => self.pending.push(HudOut::Quit),
+            Some(0) => self.start_editing(),
+            Some(_) => self.toggle_lock(),
             None if closed => self.panel = Panel::None,
             None => {}
+        }
+    }
+
+    /// A petition to the GMs, as the PC's Petition window sends it.
+    pub(super) fn petition_window(&mut self, ctx: &egui::Context, screen: Rect) {
+        let mut send = false;
+        let mut text = std::mem::take(&mut self.petition_text);
+        let closed = Self::framed_window_sized(ctx, "m_win_petition", "Petição", screen, 380.0, 220.0, |ui| {
+            ui.label(egui::RichText::new("Escreva o que aconteceu; um GM recebe e responde no chat.").size(11.5).color(Color32::from_gray(180)));
+            ui.add(egui::TextEdit::multiline(&mut text).desired_rows(4).desired_width(f32::INFINITY).char_limit(255).font(FontId::proportional(14.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if text_button(ui, "Enviar", vec2(90.0, 34.0), false, Color32::from_rgb(40, 90, 55)) && !text.trim().is_empty() {
+                    send = true;
+                }
+            });
+        });
+        if send {
+            self.pending.push(HudOut::Net(NetCommand::Petition { content: text.trim().to_string(), kind: 1 }));
+            text.clear();
+            self.panel = Panel::None;
+        }
+        self.petition_text = text;
+        if closed {
+            self.panel = Panel::None;
         }
     }
 }

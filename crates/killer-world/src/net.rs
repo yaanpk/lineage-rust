@@ -280,6 +280,12 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
             Some(hw::validate_position(*position, *heading, *vehicle_id))
         }
         NetCommand::ExRequestTeleport { id } => Some(l2_net::game::classic_world::ex_request_teleport(*id)),
+        NetCommand::Petition { content, kind } if l2_dat::classic_protocol().is_some() => {
+            let mut body = l2_net::game::packets::request_petition(content, *kind);
+            body[0] = 0x89;
+            Some(body)
+        }
+        NetCommand::ShowBoard if l2_dat::classic_protocol().is_some() => Some(l2_net::game::classic_world::request_show_board()),
         NetCommand::Say { text, kind, target } if l2_dat::classic_protocol().is_some() => Some(l2_net::game::classic_world::say2(text, *kind, target)),
         NetCommand::Say { text, kind, target } => Some(hw::say2(text, *kind, target)),
         NetCommand::Action { object_id, origin, shift } => Some(hw::action(*object_id, *origin, *shift)),

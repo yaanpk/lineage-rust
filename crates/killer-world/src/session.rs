@@ -422,6 +422,11 @@ impl Session {
             cw::OP_ACQUIRE_SKILL_LIST => world(cw::read_acquire_skill_list(body).map(WorldEvent::AcquireSkillList)),
             cw::OP_MULTI_SELL_LIST => world(cw::read_multi_sell_list(body).map(WorldEvent::MultiSellList)),
             cw::OP_MACRO_LIST => world(cw::read_macro_list(body).map(WorldEvent::SendMacroList)),
+            cw::OP_SHOW_BOARD => match cw::read_show_board(body) {
+                Ok(Some(html)) => world(Ok(WorldEvent::NpcHtmlMessage(l2_net::game::packets::NpcHtmlMessage { npc_object_id: 0, html, item_id: 0 }))),
+                Ok(None) => (None, Vec::new(), None),
+                Err(error) => world(Err(error)),
+            },
             cw::OP_QUEST_LIST => world(cw::read_quest_list(body).map(WorldEvent::QuestList)),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_SHOW_TELEPORT_UI) => (Some(SessionEvent::World(WorldEvent::ShowTeleportUi)), Vec::new(), None),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_NPC_QUEST_HTML_MESSAGE) => world(cw::read_npc_quest_html_message(body).map(WorldEvent::NpcHtmlMessage)),

@@ -24,6 +24,8 @@ pub enum HudOut {
     CloseHtml,
     /// "Sair do jogo" in the system menu.
     Quit,
+    /// "Ajuda" in the system menu: the phone's help page in the dialog window.
+    ShowHelp,
     /// The shop window closed: forget the list.
     CloseShop,
     /// The teleport window was opened: clear the server's request so it can come again.
@@ -52,9 +54,24 @@ enum Panel {
     Shop,
     /// Making, editing and using macros (Alt+R on the PC).
     Macros,
+    Options,
+    Petition,
     /// The Classic teleport window a gatekeeper opened.
     Teleport,
 }
+
+/// The dialog window's "NPC" for the phone's own help page.
+pub const HELP_PAGE_ID: i32 = -1;
+
+/// The help page "Ajuda" opens.
+pub const HELP_HTML: &str = "<html><body><center><font color=\"LEVEL\">Lineage II no celular</font></center><br>\
+Arraste o lado esquerdo da tela para andar e o direito para girar a câmera.<br>\
+Toque num NPC ou monstro para selecionar; toque de novo para falar ou atacar.<br>\
+O botão da espada ataca o alvo; Pegar apanha itens; Alvo troca de alvo.<br>\
+Toque num atalho para usar; segure para tirar. CTRL e SHIFT valem para o próximo uso.<br>\
+No chat: //comando para GM, \"nome mensagem para privado.<br>\
+Menu do sistema → Opções: editar o HUD e travar a tela cheia (cadeado).<br>\
+</body></html>";
 
 /// The character window's tabs, as on the PC client: status, skills, actions, clan, quests.
 const HUB_TABS: [(&str, Panel, &str); 5] = [
@@ -103,6 +120,7 @@ pub struct MobileHud {
     macro_edit: Option<l2_net::game::packets::Macro>,
     /// Choosing a skill to add to the macro being edited.
     macro_skill_picker: bool,
+    petition_text: String,
     /// Where the player put each part, and the file it is saved in (next to the client).
     layout: HudLayout,
     layout_path: Option<std::path::PathBuf>,
@@ -155,6 +173,7 @@ impl Default for MobileHud {
             macro_pick: None,
             macro_edit: None,
             macro_skill_picker: false,
+            petition_text: String::new(),
             layout: HudLayout::default(),
             layout_path: None,
             editor: None,
@@ -209,7 +228,7 @@ impl MobileHud {
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        self.chat_open || self.macro_edit.is_some()
+        self.chat_open || self.macro_edit.is_some() || self.panel == Panel::Petition
     }
 
     fn covers(&self, ctx: &egui::Context, pos: Pos2) -> bool {
@@ -276,6 +295,8 @@ impl MobileHud {
             Panel::System => self.system_window(ctx, screen),
             Panel::Shop => self.multisell_window(ctx, view, screen),
             Panel::Macros => self.macros_window(ctx, view, screen),
+            Panel::Options => self.options_window(ctx, screen),
+            Panel::Petition => self.petition_window(ctx, screen),
             Panel::Teleport => self.teleport_window(ctx, view, screen),
             Panel::None => {}
         }
@@ -752,13 +773,18 @@ impl MobileHud {
     }
 
     fn framed_window_wide(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        Self::framed_window_sized(ctx, id, title, screen, width, screen.height() - 24.0, add)
+    }
+
+    fn framed_window_sized(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
         // Status, skills, actions, clan and quests share one window with the PC client's tab
         // row, so the window stays put while the tab changes.
         let hub: Option<usize> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub")));
         let hub_icons: Vec<Option<egui::TextureId>> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub_icons"))).unwrap_or_default();
         let id = if hub.is_some() { "m_win_hub" } else { id };
-        let width = width.min(screen.width() - 8.0);
-        let height = (screen.height() - 24.0).max(180.0);
+        // The tabbed window holds little per tab: narrow, like the PC's.
+        let width = if hub.is_some() { (screen.width() * 0.40).clamp(300.0, 380.0) } else { width }.min(screen.width() - 8.0);
+        let height = height.min(screen.height() - 24.0).max(160.0);
         let mut close = false;
         let mut dragged = Vec2::ZERO;
         let base = pos2(screen.center().x - width / 2.0, screen.top() + 12.0);
@@ -884,7 +910,11 @@ impl MobileHud {
     /// The NPC dialog, on the left like the PC client's: a tall dark window with a gold frame.
     fn html_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(html) = view.world.npc_html.as_ref() else { return };
-        let title = view.world.entity(html.npc_object_id).map(|e| entity_name(e, view.tables)).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into());
+        let title = match html.npc_object_id {
+            0 => "Comunidade".to_string(),
+            HELP_PAGE_ID => "Ajuda".to_string(),
+            id => view.world.entity(id).map(|e| entity_name(e, view.tables)).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into()),
+        };
         let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
         let nodes = self.dialog.nodes(&html.html, &sysstring).to_vec();
         // Sits between the status panel and the menu, under the target, so

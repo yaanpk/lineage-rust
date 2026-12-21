@@ -1589,6 +1589,9 @@ impl App {
                 }
                 crate::mobile_hud::HudOut::Immersive(on) => crate::platform::set_immersive(on),
                 crate::mobile_hud::HudOut::CloseShop => self.world.windows.multisell = None,
+                crate::mobile_hud::HudOut::ShowHelp => {
+                    self.world.npc_html = Some(l2_net::game::packets::NpcHtmlMessage { npc_object_id: crate::mobile_hud::HELP_PAGE_ID, html: crate::mobile_hud::HELP_HTML.to_string(), item_id: 0 });
+                }
                 crate::mobile_hud::HudOut::TeleportShown => self.world.windows.teleport_ui = false,
                 crate::mobile_hud::HudOut::Quit => {
                     log::info!("HUD mobile: sair do jogo");

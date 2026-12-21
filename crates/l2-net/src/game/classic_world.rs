@@ -1996,3 +1996,30 @@ mod macro_tests {
         assert_eq!(list.macros[0].icon, 3);
     }
 }
+
+pub const OP_SHOW_BOARD: u8 = 0x7b;
+
+/// `ShowBoard` of Classic: c show, eight top-bar links, then the page, which the server
+/// prefixes with its part number and a backspace ("101\u{8}<html>…"). The second and third
+/// parts of a page too long for one packet are dropped. None for a close or an empty part.
+pub fn read_show_board(body: &[u8]) -> Result<Option<String>> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    if r.read_c()? != 1 {
+        return Ok(None);
+    }
+    for _ in 0..8 {
+        r.read_s()?;
+    }
+    let content = r.read_s()?;
+    let (part, html) = content.split_once('\u{8}').unwrap_or(("101", content.as_str()));
+    Ok((part == "101" && !html.trim().is_empty()).then(|| html.to_string()))
+}
+
+/// `RequestShowBoard` of Classic (opcode 5E, one int).
+pub fn request_show_board() -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0x5e);
+    w.write_d(0);
+    w.into_bytes()
+}
