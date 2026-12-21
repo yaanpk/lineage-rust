@@ -4197,7 +4197,7 @@ impl App {
             (Screen::World, None, _) => {}
         }
         if cfg!(any(target_os = "ios", target_os = "android")) {
-            Self::lift_for_keyboard(&egui.ctx, (self.keyboard_shown || egui.ctx.wants_keyboard_input()) && self.screen != Screen::World, &mut self.keyboard_lift);
+            Self::lift_for_keyboard(&egui.ctx, (self.keyboard_shown || egui.ctx.egui_wants_keyboard_input()) && self.screen != Screen::World, &mut self.keyboard_lift);
         }
         self.profile.lap("egui", Instant::now());
         let mut output = egui.ctx.end_pass();
