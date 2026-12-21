@@ -239,6 +239,38 @@ fn item_label(hover: Hover<'_>, ui: &ui2d::GameUi, camera: &Camera, size: (f32,f
     Some(ui2d::ItemLabel { screen,text })
 }
 
+/// Where nearby creatures' heads (and the target's feet) are on screen, for the phone HUD's
+/// names and selection ring.
+fn mobile_anchors(world: &World, camera: &Camera, size: egui::Vec2) -> Vec<crate::mobile_hud::Anchor> {
+    let Some(me) = world.me.as_ref() else { return Vec::new() };
+    let size = (size.x, size.y);
+    let to_pos = |p: [f32; 2]| egui::pos2(p[0], p[1]);
+    let mut anchors = Vec::new();
+    for entity in world.entities.values().chain(std::iter::once(me)) {
+        if entity.position.distance(me.position) > 2500.0 {
+            continue;
+        }
+        // A creature's position is its middle: the head is one collision height up (the PC
+        // client's label formula), the feet one down.
+        let half = entity.collision_height.max(8.0);
+        let lift = characters::label_height(half, 1.0, entity.sitting, entity.dead) + 6.0;
+        let Some(head) = characters::project(camera, size, entity.position + glam::Vec3::Z * lift) else { continue };
+        let ring = if world.target == Some(entity.object_id) {
+            let radius = (entity.collision_radius * 1.6).max(14.0);
+            (0..24)
+                .filter_map(|k| {
+                    let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                    characters::project(camera, size, entity.position + glam::Vec3::new(a.cos() * radius, a.sin() * radius, 2.0 - half)).map(to_pos)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        anchors.push(crate::mobile_hud::Anchor { object_id: entity.object_id, head: to_pos(head), ring });
+    }
+    anchors
+}
+
 fn same_target(a: &killer_assets::collision::world::Target, b: &killer_assets::collision::world::Target) -> bool {
     a.object_id == b.object_id && a.spawned == b.spawned && a.position == b.position && a.radius == b.radius && a.height == b.height
 }
@@ -3902,7 +3934,8 @@ impl App {
             painter.circle(center, radius * 0.4, egui::Color32::from_rgba_unmultiplied(235, 242, 255, 70), egui::Stroke::NONE);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
-            let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect(), client_root: &self.client_root };
+            let anchors = self.world_view.as_ref().map(|wv| mobile_anchors(&self.world, &wv.current(), stage.egui.ctx.content_rect().size())).unwrap_or_default();
+            let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect(), client_root: &self.client_root, anchors };
             self.mobile_hud.paint(&stage.egui.ctx, &view);
         }
         if let Some(knob) = self.joystick.knob() {
@@ -4408,6 +4441,17 @@ impl ApplicationHandler for App {
             ..
         } = &event
         {
+            // In the game, Back is the PC's Esc: it closes the dialog or window on top, or opens
+            // the system menu. Leaving the game goes through "Sair do jogo", so an edge swipe
+            // can't close it by accident.
+            if self.screen == Screen::World && cfg!(any(target_os = "android", target_os = "ios")) {
+                if self.world.npc_html.is_some() {
+                    self.world.npc_html = None;
+                } else {
+                    self.mobile_hud.on_back();
+                }
+                return;
+            }
             let now = Instant::now();
             if self.back_pressed_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(2)) {
                 log::info!("voltar duas vezes: fechando");

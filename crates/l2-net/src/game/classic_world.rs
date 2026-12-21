@@ -2023,3 +2023,210 @@ pub fn request_show_board() -> Vec<u8> {
     w.write_d(0);
     w.into_bytes()
 }
+
+// --- Combat ------------------------------------------------------------------------------
+
+pub const OP_DIE: u8 = 0x00;
+pub const OP_SPAWN_ITEM: u8 = 0x05;
+pub const OP_DROP_ITEM: u8 = 0x16;
+pub const OP_GET_ITEM: u8 = 0x17;
+pub const OP_ATTACK: u8 = 0x33;
+pub const OP_MAGIC_SKILL_USE: u8 = 0x48;
+pub const OP_MAGIC_SKILL_LAUNCHED: u8 = 0x54;
+pub const OP_SETUP_GAUGE: u8 = 0x6b;
+pub const OP_MOVE_TO_PAWN: u8 = 0x72;
+
+/// Classic hit flags (missed 1, blocked 2, critical 4, shot 8) as High Five's.
+fn hit_flags(classic: i32) -> u8 {
+    use super::packets::{HIT_CRITICAL, HIT_MISS, HIT_SHIELD, HIT_SOULSHOT};
+    let mut flags = 0;
+    if classic & 1 != 0 {
+        flags |= HIT_MISS;
+    }
+    if classic & 2 != 0 {
+        flags |= HIT_SHIELD;
+    }
+    if classic & 4 != 0 {
+        flags |= HIT_CRITICAL;
+    }
+    if classic & 8 != 0 {
+        flags |= HIT_SOULSHOT;
+    }
+    flags
+}
+
+/// `Attack` of Classic: d attacker, then the first hit (d target, d soulshot look, d damage, d
+/// flags, d grade), d d d where the attacker stands, h further hits (d target, d damage, d
+/// flags, d grade each) and d d d where the target stands.
+pub fn read_attack(body: &[u8]) -> Result<super::packets::Attack> {
+    use super::packets::{Attack, Hit};
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let attacker_id = r.read_d()?;
+    let target_id = r.read_d()?;
+    let _shot_look = r.read_d()?;
+    let damage = r.read_d()?;
+    let flags = r.read_d()?;
+    let _grade = r.read_d()?;
+    let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+    let mut hits = vec![Hit { target_id, damage, flags: hit_flags(flags) }];
+    let more = r.read_h()?;
+    for _ in 0..more.min(64) {
+        let target_id = r.read_d()?;
+        let damage = r.read_d()?;
+        let flags = r.read_d()?;
+        let _grade = r.read_d()?;
+        hits.push(Hit { target_id, damage, flags: hit_flags(flags) });
+    }
+    Ok(Attack { attacker_id, x, y, z, hits })
+}
+
+/// `MagicSkillUse` of Classic: d casting bar, d caster, d target, d skill, d level, d hit
+/// time, d reuse group, d reuse, d d d caster, h 0 then h 0 or h 1 with a ground spot, d d d
+/// target, then the action.
+pub fn read_magic_skill_use(body: &[u8]) -> Result<super::packets::MagicSkillUse> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let _bar = r.read_d()?;
+    let caster_id = r.read_d()?;
+    let target_id = r.read_d()?;
+    let skill_id = r.read_d()?;
+    let skill_level = r.read_d()?;
+    let hit_time = r.read_d()?;
+    let _group = r.read_d()?;
+    let reuse_delay = r.read_d()?;
+    let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+    let mut positions = Vec::new();
+    let _unknown = r.read_h()?;
+    if r.read_h()? != 0 {
+        positions.push([r.read_d()?, r.read_d()?, r.read_d()?]);
+    }
+    Ok(super::packets::MagicSkillUse { caster_id, target_id, skill_id, skill_level, hit_time, reuse_delay, x, y, z, extra: Vec::new(), positions })
+}
+
+/// `MagicSkillLaunched` of Classic: d casting bar, d caster, d skill, d level, d count, d
+/// targets.
+pub fn read_magic_skill_launched(body: &[u8]) -> Result<super::packets::MagicSkillLaunched> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let _bar = r.read_d()?;
+    let caster_id = r.read_d()?;
+    let skill_id = r.read_d()?;
+    let skill_level = r.read_d()?;
+    let count = r.read_d()?.clamp(0, 256);
+    let targets = (0..count).map(|_| r.read_d()).collect::<Result<Vec<_>>>()?;
+    Ok(super::packets::MagicSkillLaunched { caster_id, skill_id, skill_level, targets })
+}
+
+/// `Die` of Classic: d object, q where it may go (1 village, 2 clan hall, 4 castle, 8 fort,
+/// 16 siege camp, 32 feather), d sweepable, then the feather delay and a few zeros.
+pub fn read_die(body: &[u8]) -> Result<super::packets::Die> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    let flags = r.read_q()?;
+    let sweepable = r.read_d()? != 0;
+    Ok(super::packets::Die {
+        object_id,
+        to_village: true,
+        to_hideout: flags & 2 != 0,
+        to_castle: flags & 4 != 0,
+        to_siege_hq: flags & 16 != 0,
+        sweepable,
+        to_fixed_spot: flags & 32 != 0,
+    })
+}
+
+/// `MoveToPawn`: d mover, d target, d distance, d d d mover, d d d target.
+pub fn read_move_to_pawn(body: &[u8]) -> Result<super::packets::MoveToPawn> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    let target_id = r.read_d()?;
+    let distance = r.read_d()?;
+    let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+    Ok(super::packets::MoveToPawn { object_id, target_id, distance, x, y, z })
+}
+
+fn clamp_count(count: i64) -> i32 {
+    count.clamp(0, i64::from(i32::MAX)) as i32
+}
+
+/// `SpawnItem` of Classic: d object, d item, d d d, d stackable, q count, d 0, then the
+/// enchant and two flags.
+pub fn read_spawn_item(body: &[u8]) -> Result<super::packets::SpawnItem> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    let item_id = r.read_d()?;
+    let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+    let stackable = r.read_d()? != 0;
+    let count = clamp_count(r.read_q()?);
+    Ok(super::packets::SpawnItem { object_id, item_id, x, y, z, stackable, count, heading: 0 })
+}
+
+/// `DropItem` of Classic: d dropper, d object, d item, d d d, c stackable, q count, then
+/// the enchant and two flags.
+pub fn read_drop_item(body: &[u8]) -> Result<super::packets::DropItem> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let player_id = r.read_d()?;
+    let object_id = r.read_d()?;
+    let item_id = r.read_d()?;
+    let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+    let stackable = r.read_c()? != 0;
+    let count = clamp_count(r.read_q()?);
+    Ok(super::packets::DropItem { player_id, object_id, item_id, x, y, z, stackable, count, heading: 0 })
+}
+
+/// `SetupGauge`: d object, d colour, d time, d full time. Only the player's own counts.
+pub fn read_setup_gauge(body: &[u8]) -> Result<(i32, super::packets::SetupGauge)> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let object_id = r.read_d()?;
+    let color = r.read_d()?;
+    let time = r.read_d()?;
+    let max_time = r.read_d().unwrap_or(time);
+    Ok((object_id, super::packets::SetupGauge { color, time, max_time }))
+}
+
+#[cfg(test)]
+mod combat_tests {
+    use super::*;
+
+    #[test]
+    fn a_classic_attack_reads_its_hits() {
+        let mut b = vec![OP_ATTACK];
+        for v in [10, 20, 0, 133, 4 | 8, 0, 100, 200, -300] {
+            b.extend((v as i32).to_le_bytes());
+        }
+        b.extend(1u16.to_le_bytes());
+        for v in [21, 0, 1, 0, 110, 210, -310] {
+            b.extend((v as i32).to_le_bytes());
+        }
+        let a = read_attack(&b).unwrap();
+        assert_eq!((a.attacker_id, a.hits.len(), a.hits[0].damage, a.hits[1].target_id), (10, 2, 133, 21));
+        assert!(!a.hits[0].miss() && a.hits[1].miss());
+    }
+
+    #[test]
+    fn a_classic_skill_use_and_death_read() {
+        let mut b = vec![OP_MAGIC_SKILL_USE];
+        for v in [0, 10, 20, 1177, 5, 1200, -1, 3000, 1, 2, 3] {
+            b.extend((v as i32).to_le_bytes());
+        }
+        b.extend([0, 0, 0, 0]);
+        for v in [4, 5, 6, 0, 0] {
+            b.extend((v as i32).to_le_bytes());
+        }
+        let m = read_magic_skill_use(&b).unwrap();
+        assert_eq!((m.caster_id, m.target_id, m.skill_id, m.hit_time, m.reuse_delay), (10, 20, 1177, 1200, 3000));
+        let mut d = vec![OP_DIE];
+        d.extend(7i32.to_le_bytes());
+        d.extend(1i64.to_le_bytes());
+        d.extend(1i32.to_le_bytes());
+        d.extend([0u8; 17]);
+        let die = read_die(&d).unwrap();
+        assert!(die.to_village && die.sweepable && die.object_id == 7);
+    }
+}

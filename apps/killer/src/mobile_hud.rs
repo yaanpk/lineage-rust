@@ -189,6 +189,17 @@ pub struct MobileView<'a> {
     pub tables: Option<&'a DatTables>,
     pub chat: Vec<&'a ChatLine>,
     pub client_root: &'a std::path::Path,
+    /// Where each nearby creature's head and feet are on screen, for its name and the
+    /// selection ring.
+    pub anchors: Vec<Anchor>,
+}
+
+/// A creature on screen: over its head, and the ring around its feet (only for the target).
+#[derive(Debug, Clone)]
+pub struct Anchor {
+    pub object_id: i32,
+    pub head: Pos2,
+    pub ring: Vec<Pos2>,
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(12, 14, 20, 200);
@@ -246,6 +257,7 @@ impl MobileHud {
             self.layout_path = Some(path);
         }
         self.apply_layout(ctx);
+        self.name_tags(ctx, view);
         self.status_panel(ctx, view);
         self.buffs(ctx, view);
         self.target_panel(ctx, view, screen);
@@ -255,6 +267,7 @@ impl MobileHud {
         self.action_row(ctx, screen);
         self.chat_box(ctx, view, screen);
         self.record_bounds(ctx);
+        self.death_window(ctx, view, screen);
         if self.editor.is_some() {
             self.edit_overlay(ctx, screen);
             self.editor_panel(ctx, screen);
@@ -1004,6 +1017,21 @@ impl MobileHud {
         });
     }
 
+    /// The phone's Back key, as the PC's Esc: closes what is open, else opens the system menu.
+    pub fn on_back(&mut self) {
+        if self.editor.is_some() {
+            return;
+        }
+        if self.chat_open {
+            self.chat_open = false;
+        } else if self.panel != Panel::None {
+            self.panel = Panel::None;
+            self.macro_edit = None;
+        } else {
+            self.open_panel(Panel::System);
+        }
+    }
+
     /// The padlock: flips the phone's bars and saves the choice at once.
     fn toggle_lock(&mut self) {
         self.layout.show_system_bars = !self.layout.show_system_bars;
@@ -1674,6 +1702,94 @@ pub fn entity_name(entity: &Entity, tables: Option<&DatTables>) -> String {
     }
 }
 
+impl MobileHud {
+    /// "Você morreu": where to go back, as the PC's restart window offers it.
+    fn death_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let Some(death) = view.world.death.as_ref() else { return };
+        if !view.world.me.as_ref().is_some_and(|me| me.dead && me.object_id == death.object_id) {
+            return;
+        }
+        let mut options = vec![("Voltar para a vila", 0)];
+        if death.to_hideout {
+            options.push(("Ir para o clan hall", 1));
+        }
+        if death.to_castle {
+            options.push(("Ir para o castelo", 2));
+        }
+        if death.to_siege_hq {
+            options.push(("Ir para o acampamento", 4));
+        }
+        if death.to_fixed_spot {
+            options.push(("Reviver aqui", 5));
+        }
+        let size = vec2(300.0, 70.0 + options.len() as f32 * 46.0);
+        egui::Area::new(egui::Id::new("m_death")).fixed_pos(screen.center() - size / 2.0).order(egui::Order::Foreground).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(14, 10, 10, 240));
+            gold_outline(ui.painter(), rect);
+            ui.painter().text(pos2(rect.center().x, rect.top() + 26.0), Align2::CENTER_CENTER, "Você morreu.", FontId::proportional(18.0), Color32::from_rgb(230, 90, 80));
+            for (i, (label, point)) in options.iter().enumerate() {
+                let button = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 52.0 + i as f32 * 46.0), vec2(size.x - 40.0, 38.0));
+                let response = ui.interact(button, egui::Id::new(("m_death", i)), Sense::click());
+                let fill = if response.is_pointer_button_down_on() { Color32::from_rgb(80, 64, 36) } else { Color32::from_rgb(34, 28, 20) };
+                ui.painter().rect(button, CornerRadius::same(4), fill, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, *label, FontId::proportional(14.0), Color32::from_rgb(240, 230, 210));
+                if response.clicked() {
+                    self.pending.push(HudOut::Net(NetCommand::RestartPoint { point: *point }));
+                }
+            }
+        });
+    }
+
+    /// Names over heads, as the PC client draws them: the NPC's title above its name, players
+    /// in white, the target's name in gold over a ring at its feet.
+    fn name_tags(&mut self, ctx: &egui::Context, view: &MobileView) {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("m_names")));
+        let target = view.world.target;
+        for anchor in &view.anchors {
+            let Some(entity) = view.world.entity(anchor.object_id) else { continue };
+            if matches!(entity.kind, EntityKind::Item { .. }) {
+                continue;
+            }
+            let selected = target == Some(anchor.object_id);
+            if selected && anchor.ring.len() > 2 {
+                let color = if matches!(entity.kind, EntityKind::Npc { attackable: true, .. }) { Color32::from_rgb(230, 70, 50) } else { Color32::from_rgb(90, 160, 255) };
+                let mut ring = anchor.ring.clone();
+                ring.push(ring[0]);
+                painter.add(egui::Shape::line(ring.clone(), Stroke::new(4.0, Color32::from_black_alpha(120))));
+                painter.add(egui::Shape::line(ring, Stroke::new(2.0, color)));
+            }
+            let name = entity_name(entity, view.tables);
+            let title = match &entity.kind {
+                EntityKind::Npc { npc_id, .. } if entity.title.is_empty() => u32::try_from(*npc_id).ok().and_then(|id| view.tables?.npcname.get(&id)).map(|n| n.title.clone()).unwrap_or_default(),
+                _ => entity.title.clone(),
+            };
+            let color = if selected { Color32::from_rgb(255, 220, 90) } else { name_color(entity) };
+            let font = FontId::proportional(if selected { 13.5 } else { 12.0 });
+            let mut at = anchor.head;
+            let galley = painter.layout_no_wrap(name, font.clone(), color);
+            let rect = Rect::from_center_size(at - vec2(0.0, galley.size().y / 2.0), galley.size());
+            for d in [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0)] {
+                painter.galley_with_override_text_color(rect.min + d, galley.clone(), Color32::BLACK);
+            }
+            painter.galley(rect.min, galley.clone(), color);
+            at.y = rect.top();
+            if !title.is_empty() {
+                let title_color = match entity.kind {
+                    EntityKind::Npc { .. } => Color32::from_rgb(170, 220, 255),
+                    _ => Color32::from_rgb(255, 230, 140),
+                };
+                let galley = painter.layout_no_wrap(title, FontId::proportional(11.0), title_color);
+                let rect = Rect::from_center_size(at - vec2(0.0, galley.size().y / 2.0 + 1.0), galley.size());
+                for d in [vec2(1.0, 1.0), vec2(-1.0, -1.0)] {
+                    painter.galley_with_override_text_color(rect.min + d, galley.clone(), Color32::BLACK);
+                }
+                painter.galley(rect.min, galley, title_color);
+            }
+        }
+    }
+}
+
 fn name_color(entity: &Entity) -> Color32 {
     match entity.kind {
         EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(255, 150, 130),
@@ -1723,7 +1839,7 @@ mod paint_tests {
         for _ in 0..3 {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(873.0, 393.0))), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
-                let view = MobileView { world: &world, tables: None, chat: Vec::new(), client_root: std::path::Path::new("/nonexistent") };
+                let view = MobileView { world: &world, tables: None, chat: Vec::new(), client_root: std::path::Path::new("/nonexistent"), anchors: Vec::new() };
                 hud.paint(ui.ctx(), &view);
             });
             output.textures_delta.clear();
@@ -1956,7 +2072,7 @@ mod preview {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), ..Default::default() };
             ctx.set_pixels_per_point(ppp);
             let mut output = ctx.run_ui(input, |ui| {
-                let view = MobileView { world: &world, tables: tables.as_ref(), chat: chat.iter().collect(), client_root: std::path::Path::new(&root) };
+                let view = MobileView { world: &world, tables: tables.as_ref(), chat: chat.iter().collect(), client_root: std::path::Path::new(&root) , anchors: Vec::new() };
                 hud.paint(ui.ctx(), &view);
             });
             if frame > 30 {
