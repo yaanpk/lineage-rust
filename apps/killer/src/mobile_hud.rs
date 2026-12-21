@@ -116,6 +116,10 @@ pub struct MobileHud {
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
+    /// The wheel slot being held (its index on the page and where it is), with Trocar / Remover.
+    slot_menu: Option<(i32, Pos2)>,
+    /// A slot whose skill is being swapped: the next skill or item put on the wheel goes there.
+    replace_slot: Option<i32>,
     /// When the auto-hunt setting was last sent and how many times since the player last chose:
     /// the server swallows the first one after login and confirms the others by echoing them.
     auto_play_sent: (f64, u8),
@@ -178,6 +182,8 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             auto_play: false,
+            slot_menu: None,
+            replace_slot: None,
             auto_play_sent: (f64::NEG_INFINITY, 0),
             confirm_quit: false,
             teleport_tab: 0,
@@ -280,6 +286,8 @@ impl MobileHud {
         self.record_bounds(ctx);
         self.death_window(ctx, view, screen);
         self.quit_confirmation(ctx, screen);
+        self.slot_menu_popup(ctx, screen);
+        self.system_messages(ctx, view, screen);
         if self.editor.is_some() {
             self.edit_overlay(ctx, screen);
             self.editor_panel(ctx, screen);
@@ -442,15 +450,10 @@ impl MobileHud {
             let field = map.shrink(5.0);
             let p = ui.painter().with_clip_rect(field);
             p.rect_filled(field, CornerRadius::same(3), Color32::from_rgba_premultiplied(16, 26, 22, 220));
-            // A faint grid, one line per quarter of the range.
-            for k in 1..4 {
-                let f = k as f32 / 4.0;
-                let stroke = Stroke::new(1.0, Color32::from_rgba_premultiplied(60, 80, 70, 120));
-                p.line_segment([pos2(field.left() + field.width() * f, field.top()), pos2(field.left() + field.width() * f, field.bottom())], stroke);
-                p.line_segment([pos2(field.left(), field.top() + field.height() * f), pos2(field.right(), field.top() + field.height() * f)], stroke);
-            }
-            let center = field.center();
             let half = field.width() / 2.0;
+            // The client's own world map under the dots, as the PC's minimap.
+            self.paint_world_map(&p, field, vec2(me.position.x, me.position.y), half / self.radar_range);
+            let center = field.center();
             for entity in view.world.entities.values() {
                 if entity.object_id == me.object_id {
                     continue;
@@ -584,8 +587,9 @@ impl MobileHud {
                                 _ => {}
                             }
                         }
+                        // Holding a slot asks what to do with it: swap it for another or empty it.
                         if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
-                            self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + index as i32 }));
+                            self.slot_menu = Some((index as i32, c));
                         }
                     }
                     None => {
@@ -1056,6 +1060,8 @@ impl MobileHud {
         self.teleport_pick = None;
         self.target_info = false;
         self.auto_play = false;
+        self.slot_menu = None;
+        self.replace_slot = None;
         self.auto_play_sent = (f64::NEG_INFINITY, 0);
         self.pending.clear();
     }
@@ -1316,6 +1322,12 @@ impl MobileHud {
     /// the server so it is kept like the PC client's shortcuts.
     fn add_shortcut(&mut self, view: &MobileView, kind: i32, id: i32, level: i32) {
         let used = page_shortcuts(view.world, self.page);
+        if let Some(slot) = self.replace_slot.take() {
+            let character_type = if kind == 2 { level } else { 1 };
+            self.pending.push(HudOut::Net(NetCommand::ShortcutReg { kind, slot: self.page * SHORTCUT_SLOTS_PER_PAGE + slot, id, character_type }));
+            self.panel = Panel::None;
+            return;
+        }
         if let Some(free) = (0..WHEEL_SLOTS as i32).find(|slot| !used.contains_key(slot)) {
             let character_type = if kind == 2 { level } else { 1 };
             self.pending.push(HudOut::Net(NetCommand::ShortcutReg { kind, slot: self.page * SHORTCUT_SLOTS_PER_PAGE + free, id, character_type }));
@@ -1467,6 +1479,39 @@ fn icon_box(ui: &mut egui::Ui, icon: Option<egui::TextureId>, size: f32) {
 const STATUS_W: f32 = 240.0;
 const STATUS_H: f32 = 96.0;
 const MAP_SIZE: f32 = 126.0;
+
+/// The Classic world map of `L2WorldMap.utx`: six 1024-pixel pieces, two across and three down,
+/// and where the world falls on them (fitted on the towns drawn on the map).
+const WORLD_MAP_TILES: [(&str, f32, f32); 6] = [
+    ("L2WorldMap.WORLDMAP2_Classic", 0.0, 0.0),
+    ("L2WorldMap.WORLDMAP3_Classic", 1.0, 0.0),
+    ("L2WorldMap.WORLDMAP5_Classic", 0.0, 1.0),
+    ("L2WorldMap.WORLDMAP6_Classic", 1.0, 1.0),
+    ("L2WorldMap.WORLDMAP8_Classic", 0.0, 2.0),
+    ("L2WorldMap.WORLDMAP9_Classic", 1.0, 2.0),
+];
+const WORLD_MAP_TILE_PX: f32 = 1024.0;
+const WORLD_MAP_UNITS_PER_PX: f32 = 194.72;
+const WORLD_MAP_ORIGIN: (f32, f32) = (-154_045.0, -248_609.0);
+
+impl MobileHud {
+    /// Paints the world map in `field`, `center` (world x, y) at its middle, `scale` screen
+    /// points per world unit.
+    pub(crate) fn paint_world_map(&mut self, p: &egui::Painter, field: Rect, center: Vec2, scale: f32) {
+        let tile_units = WORLD_MAP_TILE_PX * WORLD_MAP_UNITS_PER_PX;
+        for (name, column, row) in WORLD_MAP_TILES {
+            let world_min = vec2(WORLD_MAP_ORIGIN.0 + column * tile_units, WORLD_MAP_ORIGIN.1 + row * tile_units);
+            let min = field.center() + (world_min - center) * scale;
+            let rect = Rect::from_min_size(min, Vec2::splat(tile_units * scale));
+            if !rect.intersects(field) {
+                continue;
+            }
+            if let Some(texture) = self.icon(Some(name.to_string())) {
+                p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+    }
+}
 const SLOT_R: f32 = 23.0;
 const ATTACK_R: f32 = 40.0;
 const WHEEL_INNER: f32 = 98.0;
@@ -1746,6 +1791,73 @@ pub fn entity_name(entity: &Entity, tables: Option<&DatTables>) -> String {
 }
 
 impl MobileHud {
+    /// Trocar / Remover / Cancelar beside a held wheel slot.
+    fn slot_menu_popup(&mut self, ctx: &egui::Context, screen: Rect) {
+        let Some((slot, at)) = self.slot_menu else { return };
+        let size = vec2(130.0, 3.0 * 38.0 + 8.0);
+        let pos = pos2((at.x - size.x - 30.0).max(screen.left() + 4.0), (at.y - size.y / 2.0).clamp(screen.top() + 4.0, screen.bottom() - size.y - 4.0));
+        let mut close = false;
+        egui::Area::new(egui::Id::new("m_slot_menu")).fixed_pos(pos).order(egui::Order::Tooltip).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(14, 12, 10, 240));
+            gold_outline(ui.painter(), rect);
+            for (i, label) in ["Trocar", "Remover", "Cancelar"].into_iter().enumerate() {
+                let button = Rect::from_min_size(rect.min + vec2(6.0, 4.0 + i as f32 * 38.0), vec2(size.x - 12.0, 34.0));
+                let response = ui.interact(button, egui::Id::new(("m_slot_menu", i)), Sense::click());
+                let fill = if response.is_pointer_button_down_on() { Color32::from_rgb(80, 64, 36) } else { Color32::from_rgb(34, 28, 20) };
+                ui.painter().rect(button, CornerRadius::same(4), fill, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::WHITE);
+                if response.clicked() {
+                    close = true;
+                    match i {
+                        0 => {
+                            // The skills window picks what goes in: its "pôr no atalho" lands here.
+                            self.replace_slot = Some(slot);
+                            self.open_panel(Panel::Skills);
+                        }
+                        1 => self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + slot })),
+                        _ => {}
+                    }
+                }
+            }
+        });
+        if close {
+            self.slot_menu = None;
+        }
+    }
+
+    /// The PC's system message box: what was used, gained, hit, above the chat.
+    fn system_messages(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        if self.layout.hide_system_box {
+            return;
+        }
+        let lines: Vec<String> = view
+            .chat
+            .iter()
+            .rev()
+            .filter(|line| line.kind == killer_world::chat::CHAT_SYSTEM)
+            .filter_map(|line| chat_text(line))
+            .take(4)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let line_h = 13.0;
+        let height = 8.0 + lines.len() as f32 * line_h;
+        let chat_top = screen.bottom() - (20.0 + 5.0 * 13.0 + 8.0 + 30.0) - 6.0;
+        let pos = pos2(8.0, chat_top - height - 4.0);
+        let alpha = self.layout.place(Elem::Chat).alpha;
+        egui::Area::new(egui::Id::new("m_sysmsg")).fixed_pos(pos).order(egui::Order::Background).interactable(false).show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            let (rect, _) = ui.allocate_exact_size(vec2(CHAT_W, height), Sense::hover());
+            let p = ui.painter().with_clip_rect(rect);
+            p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(0, 0, 0, 90));
+            for (i, line) in lines.iter().rev().enumerate() {
+                p.text(rect.min + vec2(6.0, 4.0 + i as f32 * line_h), Align2::LEFT_TOP, short(line, 52), FontId::proportional(10.5), Color32::from_rgb(176, 196, 222));
+            }
+        });
+    }
+
     /// The PC's exit question: OK leaves the game, Cancelar keeps playing.
     fn quit_confirmation(&mut self, ctx: &egui::Context, screen: Rect) {
         if !self.confirm_quit {
@@ -2124,6 +2236,11 @@ mod preview {
             Ok("actions") => hud.panel = Panel::Actions,
             Ok("status") => hud.panel = Panel::Character,
             Ok("menu") => hud.panel = Panel::Menu,
+            Ok("map") => {
+                hud.panel = Panel::Map;
+                hud.radar_range = 20_000.0;
+            }
+            Ok("slot") => hud.slot_menu = Some((2, pos2(800.0, 300.0))),
             Ok("system") => hud.panel = Panel::System,
             Ok("chat") => {
                 hud.chat_open = true;

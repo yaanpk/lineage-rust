@@ -959,14 +959,9 @@ impl MobileHud {
                 let (field, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
                 let p = ui.painter().with_clip_rect(field);
                 p.rect_filled(field, CornerRadius::same(4), Color32::from_rgb(16, 26, 22));
-                for k in 1..8 {
-                    let f = k as f32 / 8.0;
-                    let stroke = Stroke::new(1.0, Color32::from_rgb(34, 48, 42));
-                    p.line_segment([pos2(field.left() + field.width() * f, field.top()), pos2(field.left() + field.width() * f, field.bottom())], stroke);
-                    p.line_segment([pos2(field.left(), field.top() + field.height() * f), pos2(field.right(), field.top() + field.height() * f)], stroke);
-                }
                 let center = field.center();
                 let scale = side / 2.0 / range;
+                self.paint_world_map(&p, field, vec2(me.position.x, me.position.y), scale);
                 for entity in view.world.entities.values() {
                     let d = entity.position - me.position;
                     if d.x.abs() > range || d.y.abs() > range {
@@ -1012,7 +1007,7 @@ impl MobileHud {
         if zoom < 0.0 {
             self.radar_range = (self.radar_range / 1.6).max(500.0);
         } else if zoom > 0.0 {
-            self.radar_range = (self.radar_range * 1.6).min(12000.0);
+            self.radar_range = (self.radar_range * 1.6).min(150_000.0);
         }
         if closed {
             self.panel = Panel::None;
@@ -1086,10 +1081,12 @@ impl MobileHud {
     pub(super) fn options_window(&mut self, ctx: &egui::Context, screen: Rect) {
         let mut chosen = None;
         let locked = !self.layout.show_system_bars;
-        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 320.0, 170.0, |ui| {
+        let system_box = !self.layout.hide_system_box;
+        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 320.0, 220.0, |ui| {
             let entries = [
                 ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela".to_string()),
                 (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular".to_string()),
+                (if system_box { "Mensagens do sistema: ligadas" } else { "Mensagens do sistema: desligadas" }, "a caixinha acima do chat (itens usados, dano, etc.)".to_string()),
             ];
             for (i, (label, line)) in entries.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
@@ -1105,7 +1102,13 @@ impl MobileHud {
         });
         match chosen {
             Some(0) => self.start_editing(),
-            Some(_) => self.toggle_lock(),
+            Some(1) => self.toggle_lock(),
+            Some(_) => {
+                self.layout.hide_system_box = !self.layout.hide_system_box;
+                if let Some(path) = &self.layout_path {
+                    let _ = self.layout.save(path);
+                }
+            }
             None if closed => self.panel = Panel::None,
             None => {}
         }

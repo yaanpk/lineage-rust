@@ -166,6 +166,9 @@ pub struct HudLayout {
     /// default) the game takes the whole screen and a swipe only peeks at them.
     #[serde(default)]
     pub show_system_bars: bool,
+    /// The system message box above the chat is hidden (it shows by default, as on the PC).
+    #[serde(default)]
+    pub hide_system_box: bool,
 }
 
 impl HudLayout {
