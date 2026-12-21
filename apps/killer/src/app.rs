@@ -352,6 +352,9 @@ pub struct App {
     download: Option<crate::download::Download>,
     download_source: Option<(String, Option<String>)>,
     keyboard_shown: bool,
+    /// How far the login and server screens are lifted so the phone's keyboard does not hide
+    /// the field being typed in.
+    keyboard_lift: f32,
     joystick: crate::joystick::Joystick,
     touch_hud: crate::touch_hud::TouchHud,
     mobile_hud: crate::mobile_hud::MobileHud,
@@ -528,6 +531,7 @@ impl App {
             download: None,
             download_source: None,
             keyboard_shown: false,
+            keyboard_lift: 0.0,
             joystick: Default::default(),
             touch_hud: Default::default(),
             mobile_hud: Default::default(),
@@ -878,6 +882,31 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// On a phone the keyboard covers the bottom half of the screen. Outside the game (login,
+    /// server, character screens), while it is up, every egui layer moves up so the focused
+    /// field sits just above it; touches move with the drawing.
+    fn lift_for_keyboard(ctx: &egui::Context, typing: bool, keyboard_lift: &mut f32) {
+        let screen = ctx.content_rect();
+        let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+        let lift = match focused {
+            Some(rect) if typing => {
+                // The keyboard takes a bit over half of a phone held sideways.
+                let visible_bottom = screen.top() + screen.height() * 0.40;
+                (rect.bottom() + 8.0 - visible_bottom).max(0.0)
+            }
+            _ => 0.0,
+        };
+        if lift == 0.0 && *keyboard_lift == 0.0 {
+            return;
+        }
+        *keyboard_lift = lift;
+        let transform = egui::emath::TSTransform::from_translation(egui::vec2(0.0, -lift));
+        let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        for layer in layers {
+            ctx.set_transform_layer(layer, transform);
         }
     }
 
@@ -4166,6 +4195,9 @@ impl App {
             (Screen::World, None, _) if self.load_error.is_some() => ui::error(&egui.ctx, self.load_error.as_deref().unwrap_or_default()),
             (Screen::World, None, Some(tile)) if self.game_ui.is_none() => ui::loading(&egui.ctx, tile),
             (Screen::World, None, _) => {}
+        }
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            Self::lift_for_keyboard(&egui.ctx, (self.keyboard_shown || egui.ctx.wants_keyboard_input()) && self.screen != Screen::World, &mut self.keyboard_lift);
         }
         self.profile.lap("egui", Instant::now());
         let mut output = egui.ctx.end_pass();
