@@ -780,7 +780,17 @@ impl Client {
             hennagrp: by_id(self.table(&language.table_name("hennagrp"), hennagrp::read)?, |h| h.symbol_id),
             recipe_order: recipes.iter().map(|r| r.id).collect(),
             recipes: recipes.into_iter().map(|r| (r.id, r)).collect(),
-            skillgrp: skillgrp::by_id_level(self.table_as("skillgrp.dat", skillgrp::read_as)?),
+            skillgrp: if classic_names.is_empty() {
+                skillgrp::by_id_level(self.table_as("skillgrp.dat", skillgrp::read_as)?)
+            } else {
+                // Classic's own layout: without it no skill had an animation, cast style or effect.
+                skillgrp::by_id_level(
+                    self.read_system_file("skillgrp.dat")
+                        .ok()
+                        .and_then(|body| l2_dat::classic::read_skillgrp(&body, &classic_names).map_err(|e| log::warn!("skillgrp Classic: {e}")).ok())
+                        .unwrap_or_default(),
+                )
+            },
             zonename: self.table_as(&language.table_name("zonename"), zonename::read_as)?,
             castlename: by_id(self.table_as(&language.table_name("castlename"), l2_dat::castlename::read_as)?, |castle| castle.id),
             staticobject: self.table(&language.table_name("staticobject"), l2_dat::staticobject::read)?.into_iter().map(|object| (object.id, object.name)).collect(),

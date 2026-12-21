@@ -282,6 +282,7 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
             Some(hw::validate_position(*position, *heading, *vehicle_id))
         }
         NetCommand::ExRequestTeleport { id } => Some(l2_net::game::classic_world::ex_request_teleport(*id)),
+        NetCommand::AutoPlay(setting) => Some(l2_net::game::classic_world::ex_auto_play_setting(setting)),
         NetCommand::Petition { content, kind } if l2_dat::classic_protocol().is_some() => {
             let mut body = l2_net::game::packets::request_petition(content, *kind);
             body[0] = 0x89;

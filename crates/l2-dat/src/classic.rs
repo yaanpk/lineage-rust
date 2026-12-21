@@ -280,6 +280,71 @@ pub fn read_skillname(body: &[u8]) -> Result<Vec<crate::skillname::SkillName>, E
     Ok(out)
 }
 
+/// Every skill level of `Skillgrp_Classic.dat` as the High Five-shaped row the rest of the client
+/// uses: cast style, hit time, animation and visual effect drive the casting animation.
+pub fn read_skillgrp(body: &[u8], names: &[String]) -> Result<Vec<crate::skillgrp::Skill>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let rows = r.u32()? as usize;
+    let mut out = Vec::with_capacity(rows.min(1 << 20));
+    for _ in 0..rows {
+        let id = r.u32()?;
+        let level = u32::from(r.u8()?);
+        r.u16()?; // sub level
+        let icon_type = r.u8()?;
+        r.u8()?; // icon hide
+        let magic_type = r.u8()?;
+        let oper_type = r.u8()?;
+        let mp_consume = u32::from(r.u16()?);
+        let cast_range = r.i32()?;
+        let cast_style = u32::from(r.u8()?);
+        let hit_time = r.f32()?;
+        r.f32()?; // cool time
+        r.f32()?; // reuse delay
+        r.u32()?; // effect point
+        let is_magic = i32::from(r.u8()?);
+        r.u32()?; // origin skill
+        r.u8()?; // is double
+        let animations = names.list(&mut r)?;
+        let visual_effect = names.read(&mut r)?;
+        let icon = names.read(&mut r)?;
+        r.u32()?; // icon panel
+        r.u8()?; // debuff
+        r.u8()?; // resist cast
+        let enchant_level = r.u8()?;
+        r.u32()?; // enchant icon
+        let hp_consume = u32::from(r.u16()?);
+        let rumble_self = i32::from(r.u8()? as i8);
+        let rumble_target = i32::from(r.u8()? as i8);
+        r.skip(12)?; // level hide, dp, energy
+        r.u8()?; // db delete
+        r.u32()?; // abnormal time
+        r.skip(3)?; // trait, target type, affect scope
+        let _ = magic_type;
+        out.push(crate::skillgrp::Skill {
+            id,
+            level,
+            icon_type: Some(u32::from(icon_type)),
+            oper_type: u32::from(oper_type),
+            mp_consume,
+            cast_range,
+            cast_style,
+            hit_time,
+            is_magic,
+            ani_char: animations.into_iter().next().unwrap_or_default(),
+            visual_effect,
+            icon,
+            extra_eff: 0,
+            is_ench: u32::from(enchant_level),
+            ench_skill_id: 0,
+            hp_consume,
+            rumble_self,
+            rumble_target,
+        });
+    }
+    Ok(out)
+}
+
 /// Icon of each skill level in `Skillgrp_Classic.dat` (the "Return of the Queen Ant" layout).
 pub fn read_skillgrp_icons(body: &[u8], names: &[String]) -> Result<std::collections::HashMap<(u32, u32), String>, Error> {
     let names = Names(names);
