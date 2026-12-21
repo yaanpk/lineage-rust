@@ -116,6 +116,9 @@ pub struct MobileHud {
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
+    /// When the auto-hunt setting was last sent and how many times since the player last chose:
+    /// the server swallows the first one after login and confirms the others by echoing them.
+    auto_play_sent: (f64, u8),
     /// "Tem certeza que quer sair do jogo?" is showing.
     confirm_quit: bool,
     teleport_tab: usize,
@@ -175,6 +178,7 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             auto_play: false,
+            auto_play_sent: (f64::NEG_INFINITY, 0),
             confirm_quit: false,
             teleport_tab: 0,
             teleport_pick: None,
@@ -289,9 +293,13 @@ impl MobileHud {
             self.shop_amount = 1;
         }
         self.shop_seen = shop;
+        let now = ctx.input(|i| i.time);
         if let Some(setting) = view.world.auto_play
             && setting.active != self.auto_play
+            && now - self.auto_play_sent.0 >= 1.0
+            && self.auto_play_sent.1 < 6
         {
+            self.auto_play_sent = (now, self.auto_play_sent.1 + 1);
             self.pending.push(HudOut::Net(NetCommand::AutoPlay(l2_net::game::classic_world::AutoPlaySetting { active: self.auto_play, ..setting })));
         }
         let hub = HUB_TABS.iter().position(|t| t.1 == self.panel);
@@ -651,6 +659,7 @@ impl MobileHud {
                 let auto_fill = if self.auto_play { Color32::from_rgb(40, 110, 50) } else { PANEL };
                 if text_button(ui, if self.auto_play { "Auto ●" } else { "Auto" }, vec2(w, h), self.auto_play, auto_fill) {
                     self.auto_play = !self.auto_play;
+                    self.auto_play_sent = (f64::NEG_INFINITY, 0);
                 }
                 if text_button(ui, "CTRL", vec2(w, h), self.ctrl, PANEL) {
                     self.ctrl = !self.ctrl;
@@ -1047,6 +1056,7 @@ impl MobileHud {
         self.teleport_pick = None;
         self.target_info = false;
         self.auto_play = false;
+        self.auto_play_sent = (f64::NEG_INFINITY, 0);
         self.pending.clear();
     }
 

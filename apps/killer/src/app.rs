@@ -1615,9 +1615,6 @@ impl App {
             match out {
                 crate::mobile_hud::HudOut::Net(command) => {
                     log::info!("HUD mobile: {command:?}");
-                    if let NetCommand::AutoPlay(setting) = &command {
-                        self.world.auto_play = Some(*setting);
-                    }
                     if command == NetCommand::TargetCancel {
                         // The server drops the target without saying so (TargetUnselected
                         // only goes out on airships), so the client clears it itself, as the
