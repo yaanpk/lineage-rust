@@ -262,6 +262,8 @@ pub struct FootVolume {
 #[derive(Default)]
 pub struct WalkState {
     falling: std::collections::HashMap<i32, Vec3>,
+    /// Where each fall began: a fall far longer than any cliff is a hole in the map, not a fall.
+    fall_start: std::collections::HashMap<i32, Vec3>,
     pub foot: std::collections::HashMap<i32, FootVolume>,
     pub swim: std::collections::HashMap<i32, f32>,
     grounded: std::collections::HashSet<i32>,
@@ -272,9 +274,13 @@ pub struct WalkState {
     grass: Option<(std::sync::Weak<ue2_level::Level>, bool, killer_assets::scene::deco::GrassField)>,
 }
 
+/// Longer than any drop in the world: past it the pawn went through the map.
+const MAX_FALL: f32 = 3000.0;
+
 impl WalkState {
     pub fn forget(&mut self, object_id: i32) {
         self.falling.remove(&object_id);
+        self.fall_start.remove(&object_id);
         self.grounded.remove(&object_id);
         self.swimming.remove(&object_id);
         self.surfaced.remove(&object_id);
@@ -283,6 +289,7 @@ impl WalkState {
     pub fn retain_present(&mut self, world: &killer_world::World) {
         let present = |id: &i32| world.entities.contains_key(id) || world.me.as_ref().is_some_and(|me| me.object_id == *id);
         self.falling.retain(|id, _| present(id));
+        self.fall_start.retain(|id, _| present(id));
         self.foot.retain(|id, _| present(id));
         self.swim.retain(|id, _| present(id));
         self.grounded.retain(|id| present(id));
@@ -484,6 +491,7 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
         if !swimming && (surfaced || !state.grounded.contains(&object_id)) {
             let fall_velocity = state.falling.get(&object_id).copied().unwrap_or(Vec3::ZERO);
             walker.velocity = fall_velocity;
+            let fall_start = *state.fall_start.entry(object_id).or_insert(from);
             let old_velocity = walker.velocity;
             match phys_falling(&mut sweep, &mut walker, dt, 0) {
                 Outcome::Landed { remaining: left, .. } => {
@@ -504,6 +512,7 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
                         }
                         Landing::Stopped => {
                             state.falling.remove(&object_id);
+                            state.fall_start.remove(&object_id);
                             state.grounded.insert(object_id);
                             entity.position = walker.location;
                             handled.push(object_id);
@@ -519,6 +528,7 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
                 }
                 Outcome::Swimming { remaining: left } => {
                     enter_swimming(&mut sweep, &mut walker, from, old_velocity, dt, left, 0);
+                    state.fall_start.remove(&object_id);
                     state.swimming.insert(object_id);
                     entity.swimming = true;
                     entity.on_water_floor = false;
@@ -531,12 +541,24 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
                     state.swimming.remove(&object_id);
                     entity.swimming = false;
                     entity.on_water_floor = false;
+                    if fall_start.z - walker.location.z > MAX_FALL {
+                        // Through a hole in the map's collision: back where the fall began, standing.
+                        log::warn!("{object_id} caiu {:.0} u (buraco no chão); volta para {:.0} {:.0} {:.0}", fall_start.z - walker.location.z, fall_start.x, fall_start.y, fall_start.z);
+                        state.falling.remove(&object_id);
+                        state.fall_start.remove(&object_id);
+                        state.grounded.insert(object_id);
+                        entity.position = fall_start;
+                        entity.dest = None;
+                        handled.push(object_id);
+                        continue;
+                    }
                     state.falling.insert(object_id, walker.velocity);
                     entity.position = walker.location;
                     handled.push(object_id);
                     continue;
                 }
             }
+            state.fall_start.remove(&object_id);
         }
         match phys_walking(&mut sweep, &mut walker, remaining) {
             Outcome::Walking | Outcome::Halted => {

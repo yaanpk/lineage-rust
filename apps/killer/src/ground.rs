@@ -123,6 +123,28 @@ impl GroundGrid {
         })
     }
 
+    /// The nearest walkable floor above `feet`, at most `reach` higher: under the ground (a
+    /// pawn that fell through the map), this is the surface it fell from.
+    pub fn floor_above(&self, x: f32, y: f32, feet: f32, reach: f32) -> Option<f32> {
+        let mut lowest = None;
+        let mut from = feet + reach;
+        // `ground_at` gives the highest floor in a range; walk the range down to find the lowest.
+        while let Some(z) = self.ground_at(x, y, from, feet + 1.0) {
+            lowest = Some(z);
+            from = z - 1.0;
+        }
+        lowest
+    }
+
+    /// A pawn under every floor here is lifted onto the nearest one above (within `reach`).
+    pub fn rescue(&self, entity: &mut Entity, reach: f32) -> bool {
+        let feet = entity.position.z - entity.collision_height;
+        if self.settling_floor(entity.position.x, entity.position.y, feet, entity.collision_height, 0.0).is_some() {
+            return false;
+        }
+        stand_on(entity, self.floor_above(entity.position.x, entity.position.y, feet, reach))
+    }
+
     pub fn place(&self, entity: &mut Entity) -> bool {
         let feet = entity.position.z - entity.collision_height;
         match self.placement_floor(entity.position.x, entity.position.y, feet, entity.collision_height) {

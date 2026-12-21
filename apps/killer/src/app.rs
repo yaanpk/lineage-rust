@@ -1447,6 +1447,22 @@ impl App {
         }
     }
 
+    /// A character the server keeps under the map (it fell through before and the server saved
+    /// that height) is put back on the surface above it, and the server is told.
+    fn rescue_me(&mut self) {
+        const RESCUE_REACH: f32 = 12_000.0;
+        let Some(object_id) = self.world.me.as_ref().map(|me| me.object_id) else { return };
+        let Some(view) = &self.world_view else { return };
+        let Some(me) = self.world.entity_mut(object_id) else { return };
+        let before = me.position.z;
+        if view.ground_for(me.position).rescue(me, RESCUE_REACH) {
+            log::info!("personagem estava debaixo do chão ({before:.0}); subiu para {:.0}", me.position.z);
+            let (position, heading) = (me.position, me.heading);
+            self.walk.forget(object_id);
+            self.send(NetCommand::Validate { position: coords(position), heading });
+        }
+    }
+
     fn follow_tile(&mut self) {
         let Some(me) = &self.world.me else { return };
         let tile = tile_name(me.position.x, me.position.y);
@@ -2200,6 +2216,7 @@ impl App {
         {
             view.fade.fade_in(killer_world::observer::FADE_MS, 0);
         }
+        self.rescue_me();
         if let Err(error) = self.initialize_video_options() {
             log::warn!("Settings Video: {error}");
         }
@@ -5166,6 +5183,21 @@ mod tests {
         });
         scene.zones.push(ZoneLighting::default());
         GroundGrid::build(&scene)
+    }
+
+    #[test]
+    fn a_character_saved_under_the_map_is_lifted_onto_the_floor_above() {
+        let mut app = app_in_world();
+        app.world_view.as_mut().unwrap().ground = floor_grid(-3100.0);
+        app.world = characters::demo_world(Vec3::new(10.0, 10.0, 0.0), 0, 0);
+        let height = app.world.me.as_ref().unwrap().collision_height;
+        app.world.me.as_mut().unwrap().position = Vec3::new(10.0, 10.0, -6980.0);
+        app.rescue_me();
+        let z = app.world.me.as_ref().unwrap().position.z;
+        assert!((z - (-3100.0 + height + crate::ground::FLOOR_HOVER)).abs() < 0.01, "{z}");
+        // Standing on the floor already: nothing changes.
+        app.rescue_me();
+        assert_eq!(app.world.me.as_ref().unwrap().position.z, z);
     }
 
     #[test]
