@@ -1073,7 +1073,10 @@ impl MobileHud {
                 self.pending.push(HudOut::Net(NetCommand::Restart));
                 self.panel = Panel::None;
             }
-            Some(_) => self.pending.push(HudOut::Quit),
+            Some(_) => {
+                self.confirm_quit = true;
+                self.panel = Panel::None;
+            }
             None if closed => self.panel = Panel::None,
             None => {}
         }

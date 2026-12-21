@@ -441,6 +441,7 @@ impl Session {
                 Err(error) => world(Err(error)),
             },
             cw::OP_QUEST_LIST => world(cw::read_quest_list(body).map(WorldEvent::QuestList)),
+            cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_AUTO_PLAY_SETTING) => world(cw::read_auto_play_setting(body).map(WorldEvent::AutoPlaySetting)),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_SHOW_TELEPORT_UI) => (Some(SessionEvent::World(WorldEvent::ShowTeleportUi)), Vec::new(), None),
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_NPC_QUEST_HTML_MESSAGE) => world(cw::read_npc_quest_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_EX => {

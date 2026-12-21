@@ -22,7 +22,7 @@ pub enum HudOut {
     /// Acts on an object the way a tap on it in the world would (talk, attack, pick up).
     Act(i32),
     CloseHtml,
-    /// "Sair do jogo" in the system menu.
+    /// "Sair do jogo" in the system menu, after the confirmation.
     Quit,
     /// "Ajuda" in the system menu: the phone's help page in the dialog window.
     ShowHelp,
@@ -113,6 +113,11 @@ pub struct MobileHud {
     shop_pick: Option<i32>,
     shop_amount: i32,
     shop_seen: Option<(i32, usize)>,
+    /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
+    /// saved setting is brought in line at login.
+    auto_play: bool,
+    /// "Tem certeza que quer sair do jogo?" is showing.
+    confirm_quit: bool,
     teleport_tab: usize,
     teleport_pick: Option<i32>,
     macro_pick: Option<i32>,
@@ -169,6 +174,8 @@ impl Default for MobileHud {
             shop_pick: None,
             shop_amount: 1,
             shop_seen: None,
+            auto_play: false,
+            confirm_quit: false,
             teleport_tab: 0,
             teleport_pick: None,
             macro_pick: None,
@@ -268,6 +275,7 @@ impl MobileHud {
         self.chat_box(ctx, view, screen);
         self.record_bounds(ctx);
         self.death_window(ctx, view, screen);
+        self.quit_confirmation(ctx, screen);
         if self.editor.is_some() {
             self.edit_overlay(ctx, screen);
             self.editor_panel(ctx, screen);
@@ -281,6 +289,11 @@ impl MobileHud {
             self.shop_amount = 1;
         }
         self.shop_seen = shop;
+        if let Some(setting) = view.world.auto_play
+            && setting.active != self.auto_play
+        {
+            self.pending.push(HudOut::Net(NetCommand::AutoPlay(l2_net::game::classic_world::AutoPlaySetting { active: self.auto_play, ..setting })));
+        }
         let hub = HUB_TABS.iter().position(|t| t.1 == self.panel);
         match hub {
             Some(tab) => {
@@ -402,10 +415,9 @@ impl MobileHud {
             if square_button(ui, close, Glyph::Close, false, egui::Id::new("m_target_close")).clicked() {
                 self.pending.push(HudOut::Net(NetCommand::TargetCancel));
             }
-            // Tapping the name or the bar acts on the target (talk, attack).
-            if ui.interact(body, egui::Id::new("m_target_body"), Sense::click()).clicked() {
-                self.pending.push(HudOut::Act(id));
-            }
+            // The panel itself does nothing on a tap, so the × or a stray touch can't start an
+            // attack; attacking is the sword's job.
+            let _ = (body, id);
         });
     }
 
@@ -610,9 +622,9 @@ impl MobileHud {
 
     /// Page switch, pick up, next target and the CTRL / SHIFT toggles, along the bottom.
     fn action_row(&mut self, ctx: &egui::Context, screen: Rect) {
-        let (w, h, gap) = (70.0, 36.0, 5.0);
+        let (w, h, gap) = (64.0, 36.0, 5.0);
         let right = wheel_center(screen).x - WHEEL_OUTER - SLOT_R - 10.0;
-        let total = 3.0 * 32.0 + 4.0 * (w + gap);
+        let total = 3.0 * 32.0 + 5.0 * (w + gap);
         let pos = pos2(right - total, screen.bottom() - h - 8.0);
         let alpha_actions = self.layout.place(Elem::Actions).alpha;
         egui::Area::new(egui::Id::new("m_actions")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
@@ -634,6 +646,11 @@ impl MobileHud {
                 }
                 if icon_text_button(ui, target, "Alvo", vec2(w, h), Color32::from_rgb(35, 60, 110)) {
                     self.pending.push(HudOut::Button(crate::touch_hud::Button::Target));
+                }
+                // Classic's auto-hunt: the server picks targets and fights while it is on.
+                let auto_fill = if self.auto_play { Color32::from_rgb(40, 110, 50) } else { PANEL };
+                if text_button(ui, if self.auto_play { "Auto ●" } else { "Auto" }, vec2(w, h), self.auto_play, auto_fill) {
+                    self.auto_play = !self.auto_play;
                 }
                 if text_button(ui, "CTRL", vec2(w, h), self.ctrl, PANEL) {
                     self.ctrl = !self.ctrl;
@@ -1015,6 +1032,22 @@ impl MobileHud {
             gold_frame(ui.painter(), rect);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, elem.label(), FontId::proportional(13.0), Color32::from_gray(190));
         });
+    }
+
+    /// Entering the game again: windows, picks, chat and auto-hunt start over.
+    pub fn new_session(&mut self) {
+        self.panel = Panel::None;
+        self.picked = None;
+        self.chat_open = false;
+        self.chat_text.clear();
+        self.editor = None;
+        self.macro_edit = None;
+        self.shop_seen = None;
+        self.shop_pick = None;
+        self.teleport_pick = None;
+        self.target_info = false;
+        self.auto_play = false;
+        self.pending.clear();
     }
 
     /// The phone's Back key, as the PC's Esc: closes what is open, else opens the system menu.
@@ -1703,6 +1736,33 @@ pub fn entity_name(entity: &Entity, tables: Option<&DatTables>) -> String {
 }
 
 impl MobileHud {
+    /// The PC's exit question: OK leaves the game, Cancelar keeps playing.
+    fn quit_confirmation(&mut self, ctx: &egui::Context, screen: Rect) {
+        if !self.confirm_quit {
+            return;
+        }
+        let size = vec2(320.0, 130.0);
+        egui::Area::new(egui::Id::new("m_quit")).fixed_pos(screen.center() - size / 2.0).order(egui::Order::Tooltip).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(14, 12, 10, 245));
+            gold_outline(ui.painter(), rect);
+            ui.painter().text(pos2(rect.center().x, rect.top() + 34.0), Align2::CENTER_CENTER, "Tem certeza que quer sair do jogo?", FontId::proportional(15.0), Color32::from_rgb(240, 230, 210));
+            let ok = Rect::from_min_size(pos2(rect.left() + 24.0, rect.bottom() - 54.0), vec2(126.0, 38.0));
+            let cancel = Rect::from_min_size(pos2(rect.right() - 150.0, rect.bottom() - 54.0), vec2(126.0, 38.0));
+            for (button, label, fill, id) in [(ok, "OK", Color32::from_rgb(110, 34, 28), "m_quit_ok"), (cancel, "Cancelar", Color32::from_rgb(34, 28, 20), "m_quit_cancel")] {
+                let response = ui.interact(button, egui::Id::new(id), Sense::click());
+                ui.painter().rect(button, CornerRadius::same(4), if response.is_pointer_button_down_on() { Color32::from_rgb(80, 64, 36) } else { fill }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::WHITE);
+                if response.clicked() {
+                    self.confirm_quit = false;
+                    if id == "m_quit_ok" {
+                        self.pending.push(HudOut::Quit);
+                    }
+                }
+            }
+        });
+    }
+
     /// "Você morreu": where to go back, as the PC's restart window offers it.
     fn death_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(death) = view.world.death.as_ref() else { return };
@@ -1808,12 +1868,15 @@ fn skill_name(tables: Option<&DatTables>, id: i32, level: i32) -> String {
     lookup(level).or_else(|| lookup(1)).unwrap_or_else(|| format!("Skill {id}"))
 }
 
+const NEAREST_RANGE: f32 = 1200.0;
+
 pub fn nearest(world: &World, wanted: impl Fn(&Entity) -> bool) -> Option<i32> {
     let me = world.me.as_ref()?;
     world
         .entities
         .values()
-        .filter(|e| e.object_id != me.object_id && wanted(e))
+        // Only what is around, as the PC's /nexttarget: nothing from the next zone over.
+        .filter(|e| e.object_id != me.object_id && e.position.distance(me.position) <= NEAREST_RANGE && wanted(e))
         .min_by(|a, b| a.position.distance_squared(me.position).total_cmp(&b.position.distance_squared(me.position)))
         .map(|e| e.object_id)
 }
@@ -1821,8 +1884,8 @@ pub fn nearest(world: &World, wanted: impl Fn(&Entity) -> bool) -> Option<i32> {
 /// The nearest living attackable NPC that isn't the current target, so repeated taps cycle.
 pub fn next_target(world: &World) -> Option<i32> {
     let current = world.target;
+    // Never the current target again: a second Action on it would attack.
     nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead && Some(e.object_id) != current)
-        .or_else(|| nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead))
 }
 
 #[cfg(test)]

@@ -1082,6 +1082,11 @@ impl App {
                 return;
             }
             let screen = next_screen(self.screen, &event);
+            if screen == Screen::World && self.screen != Screen::World {
+                // A new entry into the game starts with a clean HUD: no window, dialog or
+                // auto-hunt left over from the last time.
+                self.mobile_hud.new_session();
+            }
             match event {
                 NetEvent::Connecting => self.lobby.login.status = "conectando…".to_string(),
                 NetEvent::Notice(notice) => {
@@ -1610,6 +1615,9 @@ impl App {
             match out {
                 crate::mobile_hud::HudOut::Net(command) => {
                     log::info!("HUD mobile: {command:?}");
+                    if let NetCommand::AutoPlay(setting) = &command {
+                        self.world.auto_play = Some(*setting);
+                    }
                     if command == NetCommand::TargetCancel {
                         // The server drops the target without saying so (TargetUnselected
                         // only goes out on airships), so the client clears it itself, as the

@@ -961,6 +961,8 @@ pub enum WorldEvent {
     MultiSellList(MultiSellList),
     /// Classic `ExShowTeleportUi`: open the teleport window.
     ShowTeleportUi,
+    /// Classic auto-hunt settings the server keeps for the character.
+    AutoPlaySetting(l2_net::game::classic_world::AutoPlaySetting),
     ShowTownMap(ShowTownMap),
     HennaEquipList(HennaEquipList),
     HennaItemInfo(HennaItemInfo),
@@ -1194,6 +1196,8 @@ pub struct World {
     pub short_buff: Option<ShortBuffStatusUpdate>,
     pub short_buff_at: Option<Instant>,
     pub death: Option<Die>,
+    /// Classic auto-hunt settings as the server last sent or was sent them.
+    pub auto_play: Option<l2_net::game::classic_world::AutoPlaySetting>,
     pub dice: Vec<Dice>,
     pub windows: Windows,
     pub trade: Trade,
@@ -2145,6 +2149,7 @@ impl World {
             WorldEvent::PackageToList(list) => self.windows.package_targets = Some(list.clone()),
             WorldEvent::PackageSendableList(list) => self.windows.package_items = Some(list.clone()),
             WorldEvent::ShowTeleportUi => self.windows.teleport_ui = true,
+            WorldEvent::AutoPlaySetting(setting) => self.auto_play = Some(*setting),
             WorldEvent::MultiSellList(list) => {
                 if let Err(error) = self.windows.multisell.get_or_insert_default().receive(list) {
                     log::warn!("multisell: oferta {} excede os 50 slots de produto do C4", error.entry_id);

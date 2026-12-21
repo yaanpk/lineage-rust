@@ -2230,3 +2230,69 @@ mod combat_tests {
         assert!(die.to_village && die.sweepable && die.object_id == 7);
     }
 }
+
+// --- Auto-hunt -----------------------------------------------------------------------------
+
+pub const EX_AUTO_PLAY_SETTING: u16 = 0x21f;
+
+/// Classic's auto-hunt settings, which the server keeps per character and sends at login
+/// (`ExAutoPlaySettingSend`, FE 21F) and the client changes with `ExAutoPlaySetting` (D0 177).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AutoPlaySetting {
+    pub options: i16,
+    pub active: bool,
+    pub pick_up: bool,
+    pub next_target_mode: i16,
+    pub short_range: bool,
+    pub potion_percent: i32,
+    pub pet_potion_percent: i32,
+    pub respectful: bool,
+}
+
+pub fn read_auto_play_setting(body: &[u8]) -> Result<AutoPlaySetting> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    Ok(AutoPlaySetting {
+        options: r.read_h()? as i16,
+        active: r.read_c()? != 0,
+        pick_up: r.read_c()? != 0,
+        next_target_mode: r.read_h()? as i16,
+        short_range: r.read_c()? != 0,
+        potion_percent: r.read_d()?,
+        pet_potion_percent: r.read_d().unwrap_or(0),
+        respectful: r.read_c().unwrap_or(0) != 0,
+    })
+}
+
+pub fn ex_auto_play_setting(s: &AutoPlaySetting) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xd0);
+    w.write_h(0x177);
+    w.write_h(s.options as u16);
+    w.write_c(u8::from(s.active));
+    w.write_c(u8::from(s.pick_up));
+    w.write_h(s.next_target_mode as u16);
+    w.write_c(u8::from(s.short_range));
+    w.write_d(s.potion_percent);
+    w.write_d(s.pet_potion_percent);
+    w.write_c(u8::from(s.respectful));
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod auto_play_tests {
+    use super::*;
+
+    #[test]
+    fn the_login_setting_reads_and_writes_back() {
+        let body = [0xfe, 0x1f, 0x02, 0x10, 0x00, 1, 1, 0, 0, 1, 50, 0, 0, 0, 0, 0, 0, 0, 1];
+        let s = read_auto_play_setting(&body).unwrap();
+        assert!(s.active && s.pick_up && s.short_range && s.respectful);
+        assert_eq!((s.options, s.potion_percent), (16, 50));
+        let sent = ex_auto_play_setting(&AutoPlaySetting { active: false, ..s });
+        assert_eq!(&sent[..3], &[0xd0, 0x77, 0x01]);
+        assert_eq!(sent[5], 0);
+        assert_eq!(sent.len(), body.len());
+    }
+}

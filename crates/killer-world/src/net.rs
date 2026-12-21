@@ -181,6 +181,8 @@ pub enum NetCommand {
     MultiSellChoose { list_id: i32, entry_id: i32, amount: i32 },
     /// Classic `ExRequestTeleport`: a place of the teleport list, by id.
     ExRequestTeleport { id: i32 },
+    /// Classic `ExAutoPlaySetting`: auto-hunt on or off, with its options.
+    AutoPlay(l2_net::game::classic_world::AutoPlaySetting),
     UserCommand { command: i32 },
     HennaList,
     HennaItemInfo { symbol_id: i32 },
@@ -700,6 +702,7 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::ExSetPledgeCrestLarge { data } => Some(request_ex_set_pledge_crest_large(data)),
         NetCommand::Raw(body) => Some(body.clone()),
         NetCommand::ExRequestTeleport { id } => Some(l2_net::game::classic_world::ex_request_teleport(*id)),
+        NetCommand::AutoPlay(setting) => Some(l2_net::game::classic_world::ex_auto_play_setting(setting)),
         NetCommand::Select(_) | NetCommand::SelectTransfer { .. } | NetCommand::Logout | NetCommand::Shutdown | NetCommand::ChooseServer(_) | NetCommand::NoticeAnswer(_) | NetCommand::CardAnswer(_) | NetCommand::SurrenderPledgeWar { .. } | NetCommand::PartyLootModification { .. } | NetCommand::AnswerPartyLootModification { .. } => None,
     }
 }
