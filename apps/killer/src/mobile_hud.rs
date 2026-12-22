@@ -2020,9 +2020,15 @@ impl MobileHud {
                 painter.add(egui::Shape::line(ring, Stroke::new(2.0, color)));
             }
             let name = entity_name(entity, view.tables);
-            let title = match &entity.kind {
-                EntityKind::Npc { npc_id, .. } if entity.title.is_empty() => u32::try_from(*npc_id).ok().and_then(|id| view.tables?.npcname.get(&id)).map(|n| n.title.clone()).unwrap_or_default(),
-                _ => entity.title.clone(),
+            // The client's own title ("Raid Boss", "Raid Fighter"...) in its own colour, as the
+            // PC draws it; otherwise whatever title the server sent.
+            let client_title = match &entity.kind {
+                EntityKind::Npc { npc_id, .. } => u32::try_from(*npc_id).ok().and_then(|id| view.tables?.npcname.get(&id)).filter(|n| !n.title.is_empty()),
+                _ => None,
+            };
+            let (title, client_color) = match client_title {
+                Some(n) => (n.title.clone(), Some(Color32::from_rgb(n.color[2], n.color[1], n.color[0]))),
+                None => (entity.title.clone(), None),
             };
             let color = if selected { Color32::from_rgb(255, 220, 90) } else { name_color(entity) };
             let font = FontId::proportional(if selected { 13.5 } else { 12.0 });
@@ -2051,8 +2057,9 @@ impl MobileHud {
             }
             at.y = rect.top();
             if !title.is_empty() {
-                let title_color = match entity.kind {
-                    EntityKind::Npc { .. } => Color32::from_rgb(170, 220, 255),
+                let title_color = match (client_color, &entity.kind) {
+                    (Some(color), _) => color,
+                    (None, EntityKind::Npc { .. }) => Color32::from_rgb(170, 220, 255),
                     _ => Color32::from_rgb(255, 230, 140),
                 };
                 let galley = painter.layout_no_wrap(title, FontId::proportional(11.0), title_color);
