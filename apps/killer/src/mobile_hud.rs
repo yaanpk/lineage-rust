@@ -2073,16 +2073,14 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 /// The PC's level colour of a monster in the target window, from the server's level difference
-/// (your level minus its): gray far below you, blues below, white about even, yellow above, red
-/// far above.
+/// (your level minus its): dark blue far below you, light blue a bit below, white about even,
+/// yellow a bit above, red far above.
 fn level_color(difference: i16) -> Color32 {
     match difference {
-        9.. => Color32::from_rgb(150, 150, 150),
-        6..=8 => Color32::from_rgb(70, 110, 255),
+        6.. => Color32::from_rgb(60, 90, 255),
         3..=5 => Color32::from_rgb(120, 200, 255),
         -2..=2 => Color32::WHITE,
         -5..=-3 => Color32::from_rgb(255, 230, 90),
-        -8..=-6 => Color32::from_rgb(255, 150, 60),
         _ => Color32::from_rgb(255, 60, 50),
     }
 }
