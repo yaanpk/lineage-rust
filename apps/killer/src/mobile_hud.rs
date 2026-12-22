@@ -69,6 +69,8 @@ enum Panel {
     Macros,
     Options,
     Petition,
+    /// What can go on a wheel slot: skills, actions, items and macros, in one window.
+    Picker,
     /// The Classic teleport window a gatekeeper opened.
     Teleport,
 }
@@ -129,6 +131,10 @@ pub struct MobileHud {
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
+    /// The open tab of the shortcut picker.
+    picker_tab: usize,
+    /// PvP mode: acting on a player is a forced attack.
+    pvp: bool,
     /// The big map: how far it shows from its middle, and how far it was dragged from you.
     map_range: f32,
     map_pan: Vec2,
@@ -198,6 +204,8 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             auto_play: false,
+            picker_tab: 0,
+            pvp: false,
             map_range: 30_000.0,
             map_pan: Vec2::ZERO,
             slot_menu: None,
@@ -362,6 +370,7 @@ impl MobileHud {
             Panel::Options => self.options_window(ctx, screen),
             Panel::Petition => self.petition_window(ctx, screen),
             Panel::Teleport => self.teleport_window(ctx, view, screen),
+            Panel::Picker => self.picker_window(ctx, view, screen),
             Panel::None => {}
         }
         if self.target_info {
@@ -504,12 +513,6 @@ impl MobileHud {
             if square_button(ui, minus, Glyph::Minus, false, egui::Id::new("m_zoom_out")).clicked() {
                 self.radar_range = (self.radar_range * 1.6).min(12000.0);
             }
-            // The padlock: locked keeps the phone's bars away, open lets them show.
-            let locked = !self.layout.show_system_bars;
-            let lock = Rect::from_min_size(pos2(map.right() - 30.0, map.bottom() - 32.0), vec2(24.0, 24.0));
-            if square_button(ui, lock, if locked { Glyph::LockClosed } else { Glyph::LockOpen }, locked, egui::Id::new("m_lock")).clicked() {
-                self.toggle_lock();
-            }
             let build = option_env!("GITHUB_SHA").map_or("local", |sha| &sha[..sha.len().min(7)]);
             ui.painter().text(pos2(map.right(), map.bottom() + 20.0), Align2::RIGHT_TOP, build, FontId::proportional(8.0), Color32::from_gray(120));
         });
@@ -613,8 +616,10 @@ impl MobileHud {
                         }
                     }
                     None => {
+                        // An empty slot: choose what goes exactly there.
                         if response.clicked() {
-                            self.panel = Panel::Skills;
+                            self.replace_slot = Some(index as i32);
+                            self.panel = Panel::Picker;
                         }
                     }
                 }
@@ -654,15 +659,21 @@ impl MobileHud {
 
     /// Page switch, pick up, next target and the CTRL / SHIFT toggles, along the bottom.
     fn action_row(&mut self, ctx: &egui::Context, screen: Rect) {
-        let (w, h, gap) = (64.0, 36.0, 5.0);
+        let (w, h, gap) = (58.0, 36.0, 5.0);
         let right = wheel_center(screen).x - WHEEL_OUTER - SLOT_R - 10.0;
-        let total = 3.0 * 32.0 + 5.0 * (w + gap);
+        let total = (36.0 + gap) + 3.0 * 32.0 + 6.0 * (w + gap);
         let pos = pos2(right - total, screen.bottom() - h - 8.0);
         let alpha_actions = self.layout.place(Elem::Actions).alpha;
         egui::Area::new(egui::Id::new("m_actions")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
             ui.multiply_opacity(alpha_actions);
             ui.spacing_mut().item_spacing = vec2(gap, 0.0);
             ui.horizontal(|ui| {
+                // The padlock: locked keeps the phone's bars away, open lets them show.
+                let locked = !self.layout.show_system_bars;
+                let (lock, _) = ui.allocate_exact_size(vec2(36.0, h), Sense::hover());
+                if square_button(ui, lock, if locked { Glyph::LockClosed } else { Glyph::LockOpen }, locked, egui::Id::new("m_lock")).clicked() {
+                    self.toggle_lock();
+                }
                 if glyph_button(ui, Glyph::Left, vec2(30.0, h)) {
                     self.page = (self.page + SHORTCUT_PAGES - 1) % SHORTCUT_PAGES;
                 }
@@ -684,6 +695,11 @@ impl MobileHud {
                 if text_button(ui, if self.auto_play { "Auto ●" } else { "Auto" }, vec2(w, h), self.auto_play, auto_fill) {
                     self.auto_play = !self.auto_play;
                     self.auto_play_sent = (f64::NEG_INFINITY, 0);
+                }
+                // PvP: a tap on a player attacks, as Ctrl+click on the PC, without holding CTRL.
+                let pvp_fill = if self.pvp { Color32::from_rgb(130, 35, 30) } else { PANEL };
+                if text_button(ui, "PvP", vec2(w, h), self.pvp, pvp_fill) {
+                    self.pvp = !self.pvp;
                 }
                 if text_button(ui, "CTRL", vec2(w, h), self.ctrl, PANEL) {
                     self.ctrl = !self.ctrl;
@@ -1092,6 +1108,11 @@ impl MobileHud {
         }
     }
 
+    /// Whether acting on `object_id` should be a forced attack (CTRL held, or PvP on a player).
+    pub fn forces_attack(&self, world: &World, object_id: i32) -> bool {
+        self.ctrl || (self.pvp && world.entity(object_id).is_some_and(|e| matches!(e.kind, EntityKind::Player { .. })) && world.me.as_ref().is_some_and(|me| me.object_id != object_id))
+    }
+
     /// How much a finger's drag turns the camera (1.0 = as the PC's mouse).
     pub fn camera_sensitivity(&self) -> f32 {
         f32::from(if self.layout.camera_speed == 0 { 100 } else { self.layout.camera_speed }) / 100.0
@@ -1386,6 +1407,80 @@ impl MobileHud {
         if let Some(free) = (0..WHEEL_SLOTS as i32).find(|slot| !used.contains_key(slot)) {
             let character_type = if kind == 2 { level } else { 1 };
             self.pending.push(HudOut::Net(NetCommand::ShortcutReg { kind, slot: self.page * SHORTCUT_SLOTS_PER_PAGE + free, id, character_type }));
+        }
+        if self.panel == Panel::Picker {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// One window for everything a wheel slot can hold, as the PC's shortcut bar takes skills,
+    /// actions, items and macros alike.
+    fn picker_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        const TABS: [&str; 4] = ["Skills", "Ações", "Inventário", "Macros"];
+        // (kind, id, level, icon, name)
+        let entries: Vec<(i32, i32, i32, Option<String>, String)> = match self.picker_tab {
+            0 => view.world.skills.iter().filter(|s| !s.passive).map(|s| (2, s.id, s.level, skill_icon_name(view.tables, s.id, s.level), skill_name(view.tables, s.id, s.level))).collect(),
+            1 => view
+                .tables
+                .map(|t| t.actions.iter().filter(|a| !a.name.is_empty()).map(|a| (3, a.id as i32, 0, (!a.icon.is_empty()).then(|| a.icon.clone()), a.name.clone())).collect())
+                .unwrap_or_default(),
+            2 => view.world.inventory.items.iter().map(|i| (1, i.object_id, 0, item_icon_name(view.tables, i.item_id), item_name(view.tables, i.item_id))).collect(),
+            _ => view.world.macros.macros.iter().map(|m| (4, m.id, 0, Some(macro_icon_name(m.icon)), m.name.clone())).collect(),
+        };
+        let icons: Vec<Option<egui::TextureId>> = entries.iter().map(|e| self.icon(e.3.clone())).collect();
+        let mut chosen = None;
+        let mut tab = self.picker_tab;
+        let closed = Self::framed_window(ctx, "m_win_picker", "Colocar no atalho", screen, |ui| {
+            ui.horizontal(|ui| {
+                for (i, label) in TABS.iter().enumerate() {
+                    if text_button(ui, label, vec2(92.0, 32.0), tab == i, PANEL) {
+                        tab = i;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().id_salt("picker_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(egui::RichText::new("Nada aqui ainda.").size(12.0).color(Color32::from_gray(160)));
+                }
+                let cell = vec2(64.0, 70.0);
+                let columns = ((ui.available_width() + 6.0) / (cell.x + 6.0)).floor().max(1.0) as usize;
+                for (row, chunk) in entries.chunks(columns).enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (col, entry) in chunk.iter().enumerate() {
+                            let i = row * columns + col;
+                            let (rect, response) = ui.allocate_exact_size(cell, Sense::click());
+                            let p = ui.painter();
+                            let down = response.is_pointer_button_down_on();
+                            p.rect(rect, CornerRadius::same(4), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                            let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), vec2(36.0, 36.0));
+                            match icons[i] {
+                                Some(texture) => {
+                                    p.image(texture, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                None => {
+                                    p.rect_filled(icon, CornerRadius::same(3), Color32::from_gray(45));
+                                }
+                            }
+                            let label = p.with_clip_rect(rect.shrink(2.0));
+                            label.text(pos2(rect.center().x, rect.bottom() - 12.0), Align2::CENTER_CENTER, short(&entry.4, 11), FontId::proportional(9.5), Color32::from_rgb(230, 220, 200));
+                            if response.clicked() {
+                                chosen = Some((entry.0, entry.1, entry.2));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        self.picker_tab = tab;
+        if let Some((kind, id, level)) = chosen {
+            self.add_shortcut(view, kind, id, level);
+            self.panel = Panel::None;
+        } else if closed {
+            self.replace_slot = None;
+            self.panel = Panel::None;
         }
     }
 }
@@ -1953,9 +2048,8 @@ impl MobileHud {
                     close = true;
                     match i {
                         0 => {
-                            // The skills window picks what goes in: its "pôr no atalho" lands here.
                             self.replace_slot = Some(slot);
-                            self.open_panel(Panel::Skills);
+                            self.open_panel(Panel::Picker);
                         }
                         1 => self.pending.push(HudOut::Net(NetCommand::ShortcutDel { slot: self.page * SHORTCUT_SLOTS_PER_PAGE + slot })),
                         _ => {}
@@ -2443,6 +2537,7 @@ mod preview {
             Ok("actions") => hud.panel = Panel::Actions,
             Ok("status") => hud.panel = Panel::Character,
             Ok("menu") => hud.panel = Panel::Menu,
+            Ok("picker") => hud.panel = Panel::Picker,
             Ok("tinfo") => hud.target_info = true,
             Ok("map") => {
                 hud.panel = Panel::Map;
