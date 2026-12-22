@@ -364,6 +364,9 @@ impl MobileHud {
             Panel::Teleport => self.teleport_window(ctx, view, screen),
             Panel::None => {}
         }
+        if self.target_info {
+            self.target_info_window(ctx, view, screen);
+        }
         if let Some(tab) = ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::new("m_hub_click"))) {
             if self.panel != Panel::None {
                 self.open_panel(HUB_TABS[tab].1);
@@ -419,7 +422,7 @@ impl MobileHud {
             return;
         };
         let width = 280.0;
-        let height = if self.target_info { 72.0 } else { 56.0 };
+        let height = 56.0;
         let pos = pos2(screen.center().x - width / 2.0, 8.0);
         let alpha_target = self.layout.place(Elem::Target).alpha;
         egui::Area::new(egui::Id::new("m_target")).fixed_pos(pos).order(egui::Order::Middle).show(ctx, |ui| {
@@ -441,16 +444,6 @@ impl MobileHud {
             draw_bar(p, bar, target.hp, HP, "");
             let percent = target.hp.filter(|(_, max)| *max > 0).map(|(cur, max)| cur as f32 / max as f32 * 100.0);
             p.text(bar.center(), Align2::CENTER_CENTER, percent.map_or("—".to_string(), |f| format!("{f:.0}%")), FontId::proportional(10.0), Color32::WHITE);
-            if self.target_info {
-                let level = if target.level > 0 { format!("Lv. {}  ", target.level) } else { String::new() };
-                let kind = match target.kind {
-                    EntityKind::Npc { attackable: true, .. } => "Monstro",
-                    EntityKind::Npc { .. } => "NPC",
-                    EntityKind::Player { .. } => "Jogador",
-                    EntityKind::Item { .. } => "Item",
-                };
-                p.text(pos2(body.center().x, bar.bottom() + 4.0), Align2::CENTER_TOP, format!("{level}{kind}"), FontId::proportional(10.5), Color32::from_gray(200));
-            }
             if square_button(ui, info, Glyph::Info, self.target_info, egui::Id::new("m_target_info")).clicked() {
                 self.target_info = !self.target_info;
             }
@@ -851,7 +844,9 @@ impl MobileHud {
     }
 
     fn framed_window_wide(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
-        Self::framed_window_sized(ctx, id, title, screen, width, screen.height() - 24.0, add)
+        // No window needs the whole height: three quarters, so it sits clear of the screen's
+        // edges where touches land badly.
+        Self::framed_window_sized(ctx, id, title, screen, width, screen.height() * 0.76, add)
     }
 
     fn framed_window_sized(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
@@ -865,7 +860,14 @@ impl MobileHud {
         let height = height.min(screen.height() - 24.0).max(160.0);
         let mut close = false;
         let mut dragged = Vec2::ZERO;
-        let base = pos2(screen.center().x - width / 2.0, screen.top() + 12.0);
+        // Centred on the screen; the menu, system menu and options open on the right, between
+        // the minimap and the skill wheel, out of the way of the game.
+        let right_side = matches!(id, "m_win_menu" | "m_win_system" | "m_win_options");
+        let base = if right_side {
+            pos2(screen.right() - width - 12.0, (screen.top() + MAP_SIZE + 40.0).min(screen.bottom() - height - 8.0).max(screen.top() + 8.0))
+        } else {
+            pos2(screen.center().x - width / 2.0, (screen.center().y - height / 2.0).max(screen.top() + 8.0))
+        };
         let pos = window_pos(ctx, id, base, vec2(width, height), screen);
         egui::Area::new(egui::Id::new(id))
             .fixed_pos(pos)
@@ -1854,6 +1856,83 @@ pub fn entity_name(entity: &Entity, tables: Option<&DatTables>) -> String {
 }
 
 impl MobileHud {
+    /// The PC's "?" beside the target: what the client knows of the creature, its race,
+    /// strengths and weaknesses, and a boss's story, all from the passive skills its npcgrp
+    /// lists.
+    fn target_info_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let Some(target) = view.world.target.and_then(|id| view.world.entity(id)) else {
+            self.target_info = false;
+            return;
+        };
+        let name = entity_name(target, view.tables);
+        let level = if target.level > 0 {
+            Some(target.level)
+        } else {
+            view.world.target_color.zip(view.world.me.as_ref()).map(|(difference, me)| me.level - i32::from(difference))
+        };
+        let npc_id = match target.kind {
+            EntityKind::Npc { npc_id, .. } => u32::try_from(npc_id).ok(),
+            _ => None,
+        };
+        let title = npc_id.and_then(|id| view.tables?.npcname.get(&id)).map(|n| n.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| target.title.clone());
+        let passives: Vec<(u32, u32)> = npc_id
+            .and_then(|id| view.tables?.npcgrp.get(id))
+            .map(|npc| npc.skills.chunks(2).filter_map(|pair| (pair.len() == 2 && pair[0] != 0).then(|| (pair[0], pair[1].max(1)))).collect())
+            .unwrap_or_default();
+        let entries: Vec<(Option<String>, String, String)> = passives
+            .iter()
+            .filter_map(|&(id, lv)| {
+                let tables = view.tables?;
+                let skill = tables.skillname.get(&(id, lv)).or_else(|| tables.skillname.get(&(id, 1)))?;
+                Some((skill_icon_name(view.tables, id as i32, lv as i32), skill.name.clone(), windows::strip_desc(&skill.description)))
+            })
+            .collect();
+        let icons: Vec<Option<egui::TextureId>> = entries.iter().map(|(icon, _, _)| self.icon(icon.clone())).collect();
+        let closed = Self::framed_window_sized(ctx, "m_win_tinfo", "Informações do alvo", screen, 420.0, (screen.height() * 0.7).min(420.0), |ui| {
+            ui.label(egui::RichText::new(&name).size(16.0).color(GOLD));
+            let mut line = Vec::new();
+            if let Some(level) = level {
+                line.push(format!("Nível {level}"));
+            }
+            if !title.is_empty() {
+                line.push(title.clone());
+            }
+            if let Some((hp, max)) = target.hp.filter(|(_, max)| *max > 0) {
+                line.push(format!("HP {:.0}%", hp as f32 / max as f32 * 100.0));
+            }
+            ui.label(egui::RichText::new(line.join("   ·   ")).size(12.0).color(Color32::from_gray(200)));
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(egui::RichText::new("O cliente não tem informações sobre este alvo.").size(12.0).color(Color32::from_gray(160)));
+                }
+                for ((_, skill, description), icon) in entries.iter().zip(&icons) {
+                    ui.horizontal_top(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                        match icon {
+                            Some(texture) => {
+                                ui.painter().image(*texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            None => {
+                                ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_gray(40));
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(skill).size(13.0).color(Color32::from_rgb(240, 225, 190)));
+                            if !description.is_empty() {
+                                ui.label(egui::RichText::new(description).size(11.0).color(Color32::from_gray(185)));
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+        if closed {
+            self.target_info = false;
+        }
+    }
+
     /// Trocar / Remover / Cancelar beside a held wheel slot.
     fn slot_menu_popup(&mut self, ctx: &egui::Context, screen: Rect) {
         let Some((slot, at)) = self.slot_menu else { return };
@@ -2180,11 +2259,17 @@ mod preview {
         npc.name = "Clarissa".into();
         npc.level = 70;
         npc.kind = EntityKind::Npc { npc_id: 30080, rhand: 0, chest: 0, lhand: 0, attackable: false };
+        if std::env::var("HUD_PREVIEW_PANEL").as_deref() == Ok("tinfo") {
+            npc.name = "Pan Dryad".into();
+            npc.level = 0;
+            npc.kind = EntityKind::Npc { npc_id: 25019, rhand: 0, chest: 0, lhand: 0, attackable: true };
+        }
         npc.position.x += 300.0;
         let mut world = World::default();
         world.me = Some(me);
         world.entities.insert(7, npc);
         world.target = Some(7);
+        world.target_color = Some(56);
         world.skills = [(3, 5, false), (1177, 3, false), (141, 1, true)].map(|(id, level, passive)| SkillEntry { id, level, passive }).to_vec();
         world.buffs = [1040, 1068, 1035, 1077, 1086, 1204, 1045, 1048, 1062, 1059, 1268, 1242].iter().map(|&skill_id| l2_net::game::packets::Buff { skill_id, level: 1, duration: 3480 }).collect();
         world.buffs_at = Some(std::time::Instant::now());
@@ -2358,6 +2443,7 @@ mod preview {
             Ok("actions") => hud.panel = Panel::Actions,
             Ok("status") => hud.panel = Panel::Character,
             Ok("menu") => hud.panel = Panel::Menu,
+            Ok("tinfo") => hud.target_info = true,
             Ok("map") => {
                 hud.panel = Panel::Map;
                 hud.map_range = 260_000.0;

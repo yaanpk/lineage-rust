@@ -121,10 +121,11 @@ impl MobileHud {
         ];
         let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.2.to_string()))).collect();
         let mut open = None;
-        let closed = Self::framed_window_sized(ctx, "m_win_menu", "Menu", screen, 340.0, 290.0, |ui| {
+        // One row, so it fits between the minimap and the skill wheel.
+        let closed = Self::framed_window_sized(ctx, "m_win_menu", "Menu", screen, 390.0, 150.0, |ui| {
             let width = ui.available_width();
-            const COLUMNS: usize = 3;
-            let (w, h, gap) = ((width - (COLUMNS - 1) as f32 * 8.0) / COLUMNS as f32, 86.0, 8.0);
+            const COLUMNS: usize = 5;
+            let (w, h, gap) = ((width - (COLUMNS - 1) as f32 * 6.0) / COLUMNS as f32, 76.0, 6.0);
             let rows = ENTRIES.len().div_ceil(COLUMNS);
             let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (h + gap) - gap), Sense::hover());
             for (i, (label, key, _, panel)) in ENTRIES.iter().enumerate() {
@@ -133,7 +134,7 @@ impl MobileHud {
                 let p = ui.painter();
                 let down = response.is_pointer_button_down_on();
                 p.rect(rect, CornerRadius::same(6), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 30.0), vec2(40.0, 40.0));
+                let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 25.0), vec2(36.0, 36.0));
                 match icons[i] {
                     Some(texture) => {
                         p.image(texture, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(MENU_ICON_UV, MENU_ICON_UV)), Color32::WHITE);
@@ -146,8 +147,6 @@ impl MobileHud {
                     open = Some(*panel);
                 }
             }
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Os mesmos atalhos do jogo no PC. Arraste qualquer janela pela moldura.").size(11.0).color(Color32::from_gray(150)));
         });
         if let Some(panel) = open {
             self.open_panel(panel);
@@ -1109,22 +1108,27 @@ impl MobileHud {
         let locked = !self.layout.show_system_bars;
         let system_box = !self.layout.hide_system_box;
         let graphics = format!("Gráficos: {}", super::graphics_label(self.layout.graphics));
-        let speed = format!("Sensibilidade da câmera: {:.0}%", self.camera_sensitivity() * 100.0);
-        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 340.0, 320.0, |ui| {
+        let speed = format!("Câmera: {:.0}%", self.camera_sensitivity() * 100.0);
+        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 470.0, 210.0, |ui| {
             let entries = [
-                ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela".to_string()),
-                (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular".to_string()),
-                (if system_box { "Mensagens do sistema: ligadas" } else { "Mensagens do sistema: desligadas" }, "a caixinha acima do chat (itens usados, dano, etc.)".to_string()),
-                (graphics.as_str(), "toque para trocar: baixa (mais leve), média, alta (mais bonita)".to_string()),
-                (speed.as_str(), "toque para trocar: quanto a câmera gira ao arrastar o dedo".to_string()),
+                ("Editar HUD", "mover e redimensionar cada parte".to_string()),
+                (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "barras do celular".to_string()),
+                (if system_box { "Msg. do sistema: ligadas" } else { "Msg. do sistema: desligadas" }, "caixinha acima do chat".to_string()),
+                (graphics.as_str(), "toque: baixa · média · alta".to_string()),
+                (speed.as_str(), "toque: giro ao arrastar o dedo".to_string()),
             ];
+            // Two columns, so the window stays short beside the skill wheel.
+            let column = (ui.available_width() - 6.0) / 2.0;
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), entries.len().div_ceil(2) as f32 * 46.0), Sense::hover());
             for (i, (label, line)) in entries.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                let rect = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (column + 6.0), (i / 2) as f32 * 46.0), vec2(column, 42.0));
+                let response = ui.interact(rect, egui::Id::new(("m_options", i)), Sense::click());
                 let p = ui.painter();
                 let down = response.is_pointer_button_down_on();
                 p.rect(rect, CornerRadius::same(5), if down { Color32::from_rgb(70, 56, 32) } else { Color32::from_rgb(24, 21, 17) }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                p.text(rect.left_top() + vec2(12.0, 6.0), Align2::LEFT_TOP, *label, FontId::proportional(14.0), Color32::from_rgb(240, 230, 210));
-                p.text(rect.left_bottom() + vec2(12.0, -6.0), Align2::LEFT_BOTTOM, line, FontId::proportional(10.0), Color32::from_gray(150));
+                let p = p.with_clip_rect(rect);
+                p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, *label, FontId::proportional(12.5), Color32::from_rgb(240, 230, 210));
+                p.text(rect.left_bottom() + vec2(8.0, -5.0), Align2::LEFT_BOTTOM, line, FontId::proportional(9.0), Color32::from_gray(150));
                 if response.clicked() {
                     chosen = Some(i);
                 }
@@ -1271,7 +1275,7 @@ fn group_digits(value: i32) -> String {
 }
 
 /// `ActionName` descriptions carry colour codes and line breaks the bar can't show.
-fn strip_desc(desc: &str) -> String {
+pub(super) fn strip_desc(desc: &str) -> String {
     let mut out = String::new();
     let mut skip = false;
     for c in desc.replace("\\n", " ").chars() {
