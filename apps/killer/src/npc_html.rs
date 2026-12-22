@@ -28,7 +28,8 @@ pub enum Icon {
 pub enum Node {
     Line { spans: Vec<Span>, centered: bool },
     Button { label: String, action: String, icon: Icon, color: Color32 },
-    Table(Vec<Vec<Vec<Span>>>),
+    /// Rows of cells; a cell holds its own lines, buttons and fields, as the PC lays them out.
+    Table(Vec<Vec<Vec<Node>>>),
     Edit { var: String },
     Combo { var: String, options: Vec<String> },
 }
@@ -39,8 +40,25 @@ struct Builder {
     line: Vec<Span>,
     colors: Vec<Color32>,
     centered: u32,
-    table: Option<Vec<Vec<Vec<Span>>>>,
-    cell: Option<Vec<Span>>,
+    table: Option<Vec<Vec<Vec<Node>>>>,
+    cell: Option<Cell>,
+}
+
+/// A table cell being read: its finished blocks and the line still open.
+#[derive(Default)]
+struct Cell {
+    nodes: Vec<Node>,
+    line: Vec<Span>,
+}
+
+impl Cell {
+    fn finish(mut self) -> Vec<Node> {
+        let line = trim_spans(std::mem::take(&mut self.line));
+        if !line.is_empty() {
+            self.nodes.push(Node::Line { spans: line, centered: false });
+        }
+        self.nodes
+    }
 }
 
 impl Builder {
@@ -50,7 +68,7 @@ impl Builder {
 
     fn spans(&mut self) -> &mut Vec<Span> {
         match self.cell.as_mut() {
-            Some(cell) => cell,
+            Some(cell) => &mut cell.line,
             None => &mut self.line,
         }
     }
@@ -75,8 +93,11 @@ impl Builder {
 
     /// Ends the current line (a `<br>`); an empty line still takes its place, like the PC's.
     fn newline(&mut self) {
-        if self.cell.is_some() {
-            self.text(" ");
+        if let Some(cell) = self.cell.as_mut() {
+            let line = trim_spans(std::mem::take(&mut cell.line));
+            if !line.is_empty() {
+                cell.nodes.push(Node::Line { spans: line, centered: false });
+            }
             return;
         }
         let spans = std::mem::take(&mut self.line);
@@ -93,8 +114,22 @@ impl Builder {
     }
 
     fn block(&mut self, node: Node) {
+        if self.cell.is_some() {
+            self.newline();
+            self.cell.as_mut().unwrap().nodes.push(node);
+            return;
+        }
         self.flush_line();
         self.nodes.push(node);
+    }
+
+    /// Closes the open cell into the table's last row.
+    fn close_cell(&mut self) {
+        if let Some(cell) = self.cell.take()
+            && let Some(row) = self.table.as_mut().and_then(|t| t.last_mut())
+        {
+            row.push(cell.finish());
+        }
     }
 
     fn finish(mut self) -> Vec<Node> {
@@ -166,40 +201,27 @@ pub fn parse(html: &str, sysstring: &dyn Fn(u32) -> Option<String>) -> Vec<Node>
                 b.table = Some(Vec::new());
             }
             (true, "table") => {
-                if let Some(cell) = b.cell.take()
-                    && let Some(row) = b.table.as_mut().and_then(|t| t.last_mut())
-                {
-                    row.push(trim_spans(cell));
-                }
+                b.close_cell();
                 if let Some(table) = b.table.take().filter(|t| t.iter().any(|row| !row.is_empty())) {
                     b.nodes.push(Node::Table(table));
                 }
             }
             (false, "tr") => {
+                b.close_cell();
                 if let Some(table) = b.table.as_mut() {
                     table.push(Vec::new());
                 }
             }
             (false, "td") => {
-                if let Some(cell) = b.cell.take()
-                    && let Some(row) = b.table.as_mut().and_then(|t| t.last_mut())
-                {
-                    row.push(trim_spans(cell));
-                }
+                b.close_cell();
                 if b.table.is_some() {
                     if b.table.as_ref().is_some_and(|t| t.is_empty()) {
                         b.table.as_mut().unwrap().push(Vec::new());
                     }
-                    b.cell = Some(Vec::new());
+                    b.cell = Some(Cell::default());
                 }
             }
-            (true, "td") => {
-                if let Some(cell) = b.cell.take()
-                    && let Some(row) = b.table.as_mut().and_then(|t| t.last_mut())
-                {
-                    row.push(trim_spans(cell));
-                }
-            }
+            (true, "td") => b.close_cell(),
             (false, "a") => {
                 let action = attribute(tag, "action").unwrap_or_default();
                 let close = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
@@ -409,17 +431,21 @@ impl DialogState {
             self.source = html.to_string();
             self.nodes = parse(html, sysstring);
             self.fields.clear();
-            for node in &self.nodes {
-                match node {
-                    Node::Edit { var } => {
-                        self.fields.insert(var.clone(), String::new());
+            fn collect(nodes: &[Node], fields: &mut HashMap<String, String>) {
+                for node in nodes {
+                    match node {
+                        Node::Edit { var } => {
+                            fields.insert(var.clone(), String::new());
+                        }
+                        Node::Combo { var, options } => {
+                            fields.insert(var.clone(), options.first().cloned().unwrap_or_default());
+                        }
+                        Node::Table(rows) => rows.iter().flatten().for_each(|cell| collect(cell, fields)),
+                        _ => {}
                     }
-                    Node::Combo { var, options } => {
-                        self.fields.insert(var.clone(), options.first().cloned().unwrap_or_default());
-                    }
-                    _ => {}
                 }
             }
+            collect(&self.nodes, &mut self.fields);
         }
         &self.nodes
     }
@@ -442,9 +468,17 @@ fn spans_ui(ui: &mut egui::Ui, spans: &[Span], size: f32, clicked: &mut Option<S
 
 /// Draws the page; returns the action of what was tapped.
 pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, String>) -> Option<String> {
-    const SIZE: f32 = 13.0;
     let mut clicked = None;
     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+    show_nodes(ui, nodes, fields, &mut clicked, false);
+    clicked
+}
+
+const SIZE: f32 = 13.0;
+
+/// `in_cell`: inside a table cell, where buttons and fields take the cell's width, side by side
+/// with the next cell, as on the PC.
+fn show_nodes(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, String>, clicked: &mut Option<String>, in_cell: bool) {
     for node in nodes {
         match node {
             Node::Line { spans, centered } => {
@@ -455,7 +489,7 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
                 let mut line = |ui: &mut egui::Ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        spans_ui(ui, spans, SIZE, &mut clicked);
+                        spans_ui(ui, spans, SIZE, clicked);
                     });
                 };
                 if *centered {
@@ -471,33 +505,52 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
                     Icon::Normal => "•  ",
                     Icon::None => "",
                 };
-                let text = RichText::new(format!("{mark}{label}")).size(SIZE).color(*color);
+                let size = if in_cell { SIZE - 1.0 } else { SIZE };
+                let text = RichText::new(format!("{mark}{label}")).size(size).color(*color);
                 let button = egui::Button::new(text)
                     .fill(Color32::from_rgb(58, 48, 34))
                     .stroke(egui::Stroke::new(1.0, Color32::from_rgb(140, 115, 70)))
                     .corner_radius(4.0)
-                    .min_size(egui::vec2(ui.available_width(), 30.0));
-                let response = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| ui.add(button)).inner;
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .min_size(egui::vec2(ui.available_width(), if in_cell { 32.0 } else { 30.0 }));
+                let response = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(button)).inner;
                 if response.clicked() {
-                    clicked = Some(action.clone());
+                    *clicked = Some(action.clone());
                 }
             }
             Node::Table(rows) => {
-                egui::Grid::new(ui.next_auto_id()).spacing(egui::vec2(10.0, 4.0)).show(ui, |ui| {
-                    for row in rows {
+                for row in rows.iter().filter(|row| !row.is_empty()) {
+                    let gap = 4.0;
+                    let width = ((ui.available_width() - gap * (row.len() as f32 - 1.0)) / row.len() as f32).max(20.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
                         for cell in row {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                spans_ui(ui, cell, SIZE, &mut clicked);
+                            ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(width);
+                                show_nodes(ui, cell, fields, clicked, true);
                             });
                         }
-                        ui.end_row();
-                    }
-                });
+                    });
+                }
             }
             Node::Edit { var } => {
                 if let Some(value) = fields.get_mut(var) {
-                    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()).font(egui::FontId::proportional(SIZE)));
+                    // A field that looks like one: light box, a hint, tall enough for a finger.
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(28, 26, 22))
+                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(170, 140, 80)))
+                        .corner_radius(3.0)
+                        .inner_margin(egui::Margin::symmetric(4, 6))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .frame(egui::Frame::NONE)
+                                    .hint_text("toque para digitar")
+                                    .text_color(Color32::WHITE)
+                                    .desired_width(ui.available_width())
+                                    .font(egui::FontId::proportional(SIZE)),
+                            );
+                        });
                 }
             }
             Node::Combo { var, options } => {
@@ -511,7 +564,6 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
             }
         }
     }
-    clicked
 }
 
 #[cfg(test)]
@@ -549,7 +601,7 @@ Amount: <edit var="count" width=60><combobox var="kind" list="One;Two">
         assert_eq!(nodes[0], Node::Line { spans: vec![Span::Text { text: "Where to?".into(), color: TEXT }], centered: false });
         assert_eq!(nodes[1], Node::Line { spans: vec![Span::Text { text: "Shop".into(), color: TEXT }], centered: true });
         let Node::Table(rows) = &nodes[2] else { panic!("{:?}", nodes[2]) };
-        assert_eq!(rows[0][1], vec![Span::Link { label: "Buy".into(), action: "bypass -h buy 1".into(), color: LINK }]);
+        assert_eq!(rows[0][1], vec![Node::Line { spans: vec![Span::Link { label: "Buy".into(), action: "bypass -h buy 1".into(), color: LINK }], centered: false }]);
         assert!(nodes.contains(&Node::Edit { var: "count".into() }));
         assert!(nodes.contains(&Node::Combo { var: "kind".into(), options: vec!["One".into(), "Two".into()] }));
         let mut fields = HashMap::new();

@@ -255,6 +255,7 @@ fn mobile_anchors(world: &World, camera: &Camera, size: egui::Vec2) -> Vec<crate
         let half = entity.collision_height.max(8.0);
         let lift = characters::label_height(half, 1.0, entity.sitting, entity.dead) + 6.0;
         let Some(head) = characters::project(camera, size, entity.position + glam::Vec3::Z * lift) else { continue };
+        let feet = characters::project(camera, size, entity.position - glam::Vec3::Z * half).map(to_pos).unwrap_or(to_pos(head));
         let ring = if world.target == Some(entity.object_id) {
             let radius = (entity.collision_radius * 1.6).max(14.0);
             (0..24)
@@ -266,7 +267,7 @@ fn mobile_anchors(world: &World, camera: &Camera, size: egui::Vec2) -> Vec<crate
         } else {
             Vec::new()
         };
-        anchors.push(crate::mobile_hud::Anchor { object_id: entity.object_id, head: to_pos(head), ring });
+        anchors.push(crate::mobile_hud::Anchor { object_id: entity.object_id, head: to_pos(head), feet, ring });
     }
     anchors
 }

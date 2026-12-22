@@ -1520,14 +1520,16 @@ impl World {
             }
             WorldEvent::MoveToPawn(m) => {
                 let origin = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
-                let target = self.find(m.target_id).map(|t| t.position);
+                let target = self.find(m.target_id).map(|t| (t.position, t.collision_radius));
                 let me = self.is_me(m.object_id);
                 self.update(m.object_id, |e| {
                     if !me {
                         movement::adjust_pawn_location(e, origin);
                     }
                     match target {
-                        Some(position) => movement::follow(e, origin, m.target_id, position, m.distance as f32),
+                        // Never closer than the two bodies touching: the attacker stops at the
+                        // monster's edge, not inside it.
+                        Some((position, radius)) => movement::follow(e, origin, m.target_id, position, (m.distance as f32).max(e.collision_radius + radius)),
                         None => movement::stop(e),
                     }
                 });

@@ -950,33 +950,56 @@ impl MobileHud {
 
     /// Alt+M: a big radar of what is around, with the same zoom as the minimap.
     pub(super) fn map_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
-        let mut zoom = 0.0f32;
-        let range = self.radar_range * 2.0;
-        let closed = Self::framed_window(ctx, "m_win_map", "Mapa", screen, |ui| {
+        // Closest: a town's streets; farthest: the whole continent in the window, as the PC's.
+        const MIN_RANGE: f32 = 3_000.0;
+        let max_range = super::world_map_extent().max_elem() / 2.0;
+        let mut zoom = 1.0f32;
+        let mut recenter = false;
+        let range = self.map_range.clamp(MIN_RANGE, max_range);
+        let closed = Self::framed_window_wide(ctx, "m_win_map", "Mapa", screen, screen.width() * 0.8, |ui| {
             let Some(me) = view.world.me.as_ref() else { return };
-            let side = (ui.available_height() - 40.0).min(ui.available_width()).max(120.0);
+            let side = (ui.available_height() - 8.0).min(ui.available_width() - 150.0).max(120.0);
             ui.horizontal(|ui| {
-                let (field, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                let (field, response) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+                let scale = side / 2.0 / range;
+                // Dragging moves the map; two fingers zoom it.
+                if response.dragged() {
+                    self.map_pan -= response.drag_delta() / scale;
+                }
+                if response.hovered() {
+                    let pinch = ui.input(|i| i.zoom_delta());
+                    if pinch != 1.0 {
+                        zoom = 1.0 / pinch;
+                    }
+                }
+                if response.double_clicked() {
+                    recenter = true;
+                }
+                let (origin, extent) = (super::world_map_origin(), super::world_map_extent());
+                let me_xy = vec2(me.position.x, me.position.y);
+                let middle = (me_xy + self.map_pan).clamp(origin, origin + extent);
+                self.map_pan = middle - me_xy;
                 let p = ui.painter().with_clip_rect(field);
                 p.rect_filled(field, CornerRadius::same(4), Color32::from_rgb(16, 26, 22));
                 let center = field.center();
-                let scale = side / 2.0 / range;
-                self.paint_world_map(&p, field, vec2(me.position.x, me.position.y), scale);
+                self.paint_world_map(&p, field, middle, scale);
+                let at = |x: f32, y: f32| center + (vec2(x, y) - middle) * scale;
                 for entity in view.world.entities.values() {
-                    let d = entity.position - me.position;
-                    if d.x.abs() > range || d.y.abs() > range {
+                    let spot = at(entity.position.x, entity.position.y);
+                    if !field.contains(spot) {
                         continue;
                     }
-                    let at = center + vec2(d.x * scale, d.y * scale);
                     let color = match entity.kind {
                         EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(230, 80, 70),
                         EntityKind::Npc { .. } => Color32::from_rgb(90, 210, 120),
                         EntityKind::Player { .. } => Color32::from_rgb(90, 150, 255),
                         EntityKind::Item { .. } => Color32::from_rgb(240, 210, 80),
                     };
-                    p.circle_filled(at, if Some(entity.object_id) == view.world.target { 5.0 } else { 3.0 }, color);
+                    p.circle_filled(spot, if Some(entity.object_id) == view.world.target { 5.0 } else { 3.0 }, color);
                 }
-                p.circle_filled(center, 5.0, Color32::WHITE);
+                let mine = at(me_xy.x, me_xy.y);
+                p.circle_filled(mine, 6.0, Color32::BLACK);
+                p.circle_filled(mine, 4.5, Color32::WHITE);
                 ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
                 ui.vertical(|ui| {
                     for (color, label) in [
@@ -994,20 +1017,23 @@ impl MobileHud {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(format!("{:.0}, {:.0}", me.position.x, me.position.y)).size(11.0).color(Color32::from_gray(170)));
                     ui.horizontal(|ui| {
-                        if glyph_button(ui, Glyph::Plus, vec2(36.0, 32.0)) {
-                            zoom = -1.0;
+                        if glyph_button(ui, Glyph::Plus, vec2(40.0, 34.0)) {
+                            zoom = 1.0 / 1.6;
                         }
-                        if glyph_button(ui, Glyph::Minus, vec2(36.0, 32.0)) {
-                            zoom = 1.0;
+                        if glyph_button(ui, Glyph::Minus, vec2(40.0, 34.0)) {
+                            zoom = 1.6;
                         }
                     });
+                    if text_button(ui, "Centralizar", vec2(88.0, 32.0), false, PANEL) {
+                        recenter = true;
+                    }
+                    ui.label(egui::RichText::new("arraste para mover").size(10.0).color(Color32::from_gray(150)));
                 });
             });
         });
-        if zoom < 0.0 {
-            self.radar_range = (self.radar_range / 1.6).max(500.0);
-        } else if zoom > 0.0 {
-            self.radar_range = (self.radar_range * 1.6).min(150_000.0);
+        self.map_range = (range * zoom).clamp(MIN_RANGE, max_range);
+        if recenter {
+            self.map_pan = Vec2::ZERO;
         }
         if closed {
             self.panel = Panel::None;

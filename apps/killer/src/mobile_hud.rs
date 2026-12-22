@@ -116,6 +116,9 @@ pub struct MobileHud {
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
+    /// The big map: how far it shows from its middle, and how far it was dragged from you.
+    map_range: f32,
+    map_pan: Vec2,
     /// The wheel slot being held (its index on the page and where it is), with Trocar / Remover.
     slot_menu: Option<(i32, Pos2)>,
     /// A slot whose skill is being swapped: the next skill or item put on the wheel goes there.
@@ -182,6 +185,8 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             auto_play: false,
+            map_range: 30_000.0,
+            map_pan: Vec2::ZERO,
             slot_menu: None,
             replace_slot: None,
             auto_play_sent: (f64::NEG_INFINITY, 0),
@@ -216,6 +221,8 @@ pub struct MobileView<'a> {
 pub struct Anchor {
     pub object_id: i32,
     pub head: Pos2,
+    /// Where its feet are on screen: with `head`, the body a finger can be over.
+    pub feet: Pos2,
     pub ring: Vec<Pos2>,
 }
 
@@ -381,8 +388,10 @@ impl MobileHud {
             p.rect_filled(bar, CornerRadius::same(2), Color32::from_gray(26));
             p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * exp.clamp(0.0, 1.0), bar.height())), CornerRadius::same(2), EXP);
             p.text(bar.center(), Align2::CENTER_CENTER, format!("{:.2}%", exp * 100.0), FontId::proportional(8.5), Color32::WHITE);
+            // As on the PC, tapping your own name targets yourself (to buff yourself); the
+            // character window is the "Personagem" button.
             if response.clicked() {
-                self.toggle(Panel::Character);
+                self.pending.push(HudOut::Act(me.object_id));
             }
         });
     }
@@ -1494,6 +1503,16 @@ const WORLD_MAP_TILE_PX: f32 = 1024.0;
 const WORLD_MAP_UNITS_PER_PX: f32 = 194.72;
 const WORLD_MAP_ORIGIN: (f32, f32) = (-154_045.0, -248_609.0);
 
+/// Where the world map starts (world x, y) and how much of the world it covers.
+pub(crate) fn world_map_origin() -> Vec2 {
+    vec2(WORLD_MAP_ORIGIN.0, WORLD_MAP_ORIGIN.1)
+}
+
+pub(crate) fn world_map_extent() -> Vec2 {
+    // The art ends about 1980 x 2610 pixels into the six pieces; past that it is black.
+    vec2(1980.0, 2610.0) * WORLD_MAP_UNITS_PER_PX
+}
+
 impl MobileHud {
     /// Paints the world map in `field`, `center` (world x, y) at its middle, `scale` screen
     /// points per world unit.
@@ -1928,6 +1947,20 @@ impl MobileHud {
     fn name_tags(&mut self, ctx: &egui::Context, view: &MobileView) {
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("m_names")));
         let target = view.world.target;
+        let me_id = view.world.me.as_ref().map(|me| me.object_id);
+        // The PC's mouse-over: while a finger rests on a creature (not on a button), its name
+        // gets the two marks, so you know a tap there selects it rather than walks.
+        let finger = ctx.input(|i| if i.pointer.primary_down() { i.pointer.interact_pos() } else { None }).filter(|_| !ctx.is_pointer_over_egui());
+        let under_finger = finger.and_then(|at| {
+            view.anchors
+                .iter()
+                .filter(|anchor| Some(anchor.object_id) != me_id)
+                .filter(|anchor| view.world.entity(anchor.object_id).is_some_and(|e| !matches!(e.kind, EntityKind::Item { .. })))
+                .map(|anchor| (anchor.object_id, distance_to_segment(at, anchor.feet, anchor.head)))
+                .filter(|(_, d)| *d < 36.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id)
+        });
         for anchor in &view.anchors {
             let Some(entity) = view.world.entity(anchor.object_id) else { continue };
             if matches!(entity.kind, EntityKind::Item { .. }) {
@@ -1955,6 +1988,13 @@ impl MobileHud {
                 painter.galley_with_override_text_color(rect.min + d, galley.clone(), Color32::BLACK);
             }
             painter.galley(rect.min, galley.clone(), color);
+            if under_finger == Some(anchor.object_id) {
+                for x in [rect.left() - 9.0, rect.right() + 9.0] {
+                    let dot = pos2(x, rect.center().y);
+                    painter.circle_filled(dot, 4.5, Color32::BLACK);
+                    painter.circle_filled(dot, 3.2, Color32::from_rgb(255, 220, 90));
+                }
+            }
             at.y = rect.top();
             if !title.is_empty() {
                 let title_color = match entity.kind {
@@ -1970,6 +2010,12 @@ impl MobileHud {
             }
         }
     }
+}
+
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    (a + ab * t).distance(p)
 }
 
 fn name_color(entity: &Entity) -> Color32 {
@@ -2238,7 +2284,7 @@ mod preview {
             Ok("menu") => hud.panel = Panel::Menu,
             Ok("map") => {
                 hud.panel = Panel::Map;
-                hud.radar_range = 20_000.0;
+                hud.map_range = 260_000.0;
             }
             Ok("slot") => hud.slot_menu = Some((2, pos2(800.0, 300.0))),
             Ok("system") => hud.panel = Panel::System,
