@@ -955,7 +955,10 @@ impl MobileHud {
         let mut zoom = 1.0f32;
         let mut recenter = false;
         let range = self.map_range.clamp(MIN_RANGE, max_range);
-        let closed = Self::framed_window_wide(ctx, "m_win_map", "Mapa", screen, screen.width() * 0.8, |ui| {
+        // As wide as the square map plus the legend beside it, no wider.
+        let map_side = screen.height() * 0.76 - 76.0;
+        let map_width = map_side + 170.0;
+        let closed = Self::framed_window_wide(ctx, "m_win_map", "Mapa", screen, map_width, |ui| {
             let Some(me) = view.world.me.as_ref() else { return };
             let side = (ui.available_height() - 8.0).min(ui.available_width() - 150.0).max(120.0);
             ui.horizontal(|ui| {
