@@ -479,7 +479,7 @@ impl MobileHud {
         if let (Some(a), Some(button)) = (picked, action) {
             let id = a.id as i32;
             match button {
-                0 => self.pending.push(HudOut::Net(NetCommand::UseAction { id, ctrl: self.ctrl, shift: self.shift })),
+                0 => self.use_action(view, id),
                 _ => self.add_shortcut(view, 3, id, 0),
             }
         }
@@ -853,7 +853,7 @@ impl MobileHud {
         for command in &m.commands {
             match command.kind {
                 1 => self.pending.push(HudOut::Net(NetCommand::UseSkill { skill_id: command.skill_id, ctrl: self.ctrl, shift: self.shift })),
-                2 => self.pending.push(HudOut::Net(NetCommand::UseAction { id: command.skill_id, ctrl: self.ctrl, shift: self.shift })),
+                2 => self.use_action(view, command.skill_id),
                 3 => self.run_text(view, &command.command),
                 5 => {
                     if let Some(item) = view.world.inventory.items.iter().find(|i| i.item_id == command.skill_id || i.object_id == command.skill_id) {

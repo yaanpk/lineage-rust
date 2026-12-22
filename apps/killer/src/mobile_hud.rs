@@ -432,7 +432,11 @@ impl MobileHud {
             let body = Rect::from_min_max(rect.min + vec2(10.0, 7.0), pos2(info.left() - 8.0, rect.bottom() - 7.0));
             let p = ui.painter();
             let name = entity_name(target, view.tables);
-            p.text(pos2(body.center().x, body.top()), Align2::CENTER_TOP, short(&name, 26), FontId::proportional(14.0), name_color(target));
+            let color = match (&target.kind, view.world.target_color) {
+                (EntityKind::Npc { attackable: true, .. }, Some(difference)) => level_color(difference),
+                _ => name_color(target),
+            };
+            p.text(pos2(body.center().x, body.top()), Align2::CENTER_TOP, short(&name, 26), FontId::proportional(14.0), color);
             let bar = Rect::from_min_size(pos2(body.left(), body.top() + 21.0), vec2(body.width(), 14.0));
             draw_bar(p, bar, target.hp, HP, "");
             let percent = target.hp.filter(|(_, max)| *max > 0).map(|(cur, max)| cur as f32 / max as f32 * 100.0);
@@ -604,6 +608,7 @@ impl MobileHud {
                     Some(shortcut) => {
                         if response.clicked() {
                             match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl, self.shift)) {
+                                (ShortcutKind::Action { id }, _) => self.use_action(view, id),
                                 (_, Some(command)) => self.pending.push(HudOut::Net(command)),
                                 (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
                                 _ => {}
@@ -1067,6 +1072,22 @@ impl MobileHud {
             gold_frame(ui.painter(), rect);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, elem.label(), FontId::proportional(13.0), Color32::from_gray(190));
         });
+    }
+
+    /// An Alt+C action. Attack, next target, pick up and assist run on the client, as the PC's
+    /// do (the server knows nothing of them); the rest go to the server.
+    pub(crate) fn use_action(&mut self, view: &MobileView, id: i32) {
+        match id {
+            2 => self.pending.push(HudOut::Button(crate::touch_hud::Button::Attack)),
+            4 => self.pending.push(HudOut::Button(crate::touch_hud::Button::Target)),
+            5 => self.pending.push(HudOut::Button(crate::touch_hud::Button::Pickup)),
+            6 => {
+                if let Some(object_id) = view.world.assist_target() {
+                    self.pending.push(HudOut::Act(object_id));
+                }
+            }
+            _ => self.pending.push(HudOut::Net(NetCommand::UseAction { id, ctrl: self.ctrl, shift: self.shift })),
+        }
     }
 
     /// How much a finger's drag turns the camera (1.0 = as the PC's mouse).
@@ -2051,9 +2072,26 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (a + ab * t).distance(p)
 }
 
+/// The PC's level colour of a monster in the target window, from the server's level difference
+/// (your level minus its): gray far below you, blues below, white about even, yellow above, red
+/// far above.
+fn level_color(difference: i16) -> Color32 {
+    match difference {
+        9.. => Color32::from_rgb(150, 150, 150),
+        6..=8 => Color32::from_rgb(70, 110, 255),
+        3..=5 => Color32::from_rgb(120, 200, 255),
+        -2..=2 => Color32::WHITE,
+        -5..=-3 => Color32::from_rgb(255, 230, 90),
+        -8..=-6 => Color32::from_rgb(255, 150, 60),
+        _ => Color32::from_rgb(255, 60, 50),
+    }
+}
+
 fn name_color(entity: &Entity) -> Color32 {
     match entity.kind {
-        EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(255, 150, 130),
+        // Monsters' names over their heads are white, as on the PC; their level colour shows in
+        // the target window.
+        EntityKind::Npc { attackable: true, .. } => Color32::WHITE,
         EntityKind::Npc { .. } => Color32::from_rgb(160, 230, 170),
         _ => Color32::WHITE,
     }
