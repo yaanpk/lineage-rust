@@ -34,6 +34,19 @@ pub enum HudOut {
     Button(crate::touch_hud::Button),
     /// The padlock: true hides the phone's status and navigation bars (game only).
     Immersive(bool),
+    /// Graphics quality chosen in Opções: 0 média, 1 baixa, 2 alta.
+    Graphics(u8),
+}
+
+/// The camera speeds Opções cycles through, in percent.
+pub const CAMERA_SPEEDS: [u16; 6] = [50, 75, 100, 125, 150, 200];
+
+pub fn graphics_label(level: u8) -> &'static str {
+    match level {
+        1 => "Baixa",
+        2 => "Alta",
+        _ => "Média",
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1056,6 +1069,16 @@ impl MobileHud {
         });
     }
 
+    /// How much a finger's drag turns the camera (1.0 = as the PC's mouse).
+    pub fn camera_sensitivity(&self) -> f32 {
+        f32::from(if self.layout.camera_speed == 0 { 100 } else { self.layout.camera_speed }) / 100.0
+    }
+
+    /// The graphics quality saved in Opções.
+    pub fn graphics(&self) -> u8 {
+        self.layout.graphics
+    }
+
     /// Entering the game again: windows, picks, chat and auto-hunt start over.
     pub fn new_session(&mut self) {
         self.panel = Panel::None;
@@ -1948,6 +1971,7 @@ impl MobileHud {
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("m_names")));
         let target = view.world.target;
         let me_id = view.world.me.as_ref().map(|me| me.object_id);
+        let fighting = view.world.me.as_ref().is_some_and(|me| me.in_combat || me.casting.is_some());
         // The PC's mouse-over: while a finger rests on a creature (not on a button), its name
         // gets the two marks, so you know a tap there selects it rather than walks.
         let finger = ctx.input(|i| if i.pointer.primary_down() { i.pointer.interact_pos() } else { None }).filter(|_| !ctx.is_pointer_over_egui());
@@ -1988,11 +2012,20 @@ impl MobileHud {
                 painter.galley_with_override_text_color(rect.min + d, galley.clone(), Color32::BLACK);
             }
             painter.galley(rect.min, galley.clone(), color);
-            if under_finger == Some(anchor.object_id) {
+            // The PC's marks beside the name: gold under the finger (the mouse-over), blue on
+            // the target, red on the target while you fight it.
+            let mark = if selected {
+                Some(if fighting { Color32::from_rgb(235, 60, 50) } else { Color32::from_rgb(70, 150, 255) })
+            } else if under_finger == Some(anchor.object_id) {
+                Some(Color32::from_rgb(255, 220, 90))
+            } else {
+                None
+            };
+            if let Some(mark) = mark {
                 for x in [rect.left() - 9.0, rect.right() + 9.0] {
                     let dot = pos2(x, rect.center().y);
-                    painter.circle_filled(dot, 4.5, Color32::BLACK);
-                    painter.circle_filled(dot, 3.2, Color32::from_rgb(255, 220, 90));
+                    painter.circle_filled(dot, 4.8, Color32::BLACK);
+                    painter.circle_filled(dot, 3.5, mark);
                 }
             }
             at.y = rect.top();

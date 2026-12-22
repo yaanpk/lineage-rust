@@ -1448,6 +1448,35 @@ impl App {
         }
     }
 
+    /// The phone's graphics quality: how far terrain, meshes and characters are drawn, and
+    /// character shadows. Média is the PC client's defaults.
+    fn apply_mobile_graphics(&mut self, level: u8) {
+        let (Some(stage), Some(view)) = (self.stage.as_mut(), self.world_view.as_mut()) else { return };
+        let options = &mut view.options;
+        let (pawn, terrain, actor, mesh, lod, shadow) = match level {
+            1 => (0.7, 4.0, 2.0, 2.0, 3.0, false),
+            2 => (2.0, 10.0, 8.0, 6.0, 8.0, true),
+            _ => (1.5, 8.0, 6.0, 4.0, 6.0, true),
+        };
+        options.clipping.pawn = pawn;
+        options.clipping.terrain = terrain;
+        options.clipping.actor = actor;
+        options.clipping.static_mesh = mesh;
+        options.clipping.static_mesh_lod = lod;
+        options.pawn_shadow = shadow;
+        options.keep_min_frame_rate = level == 1;
+        stage.renderer.set_pawn_shadow(shadow, options.keep_min_frame_rate);
+        let (start, end) = options.fog_range();
+        let fog = killer_assets::scene::GlobalFog {
+            start,
+            end,
+            speed: options.fog.speed,
+            level: killer_assets::options::fog_index(terrain, options.keep_min_frame_rate) - 1,
+        };
+        stage.renderer.set_video_clipping(&options.clipping, fog);
+        log::info!("gráficos: {}", crate::mobile_hud::graphics_label(level));
+    }
+
     /// A character the server keeps under the map (it fell through before and the server saved
     /// that height) is put back on the surface above it, and the server is told.
     fn rescue_me(&mut self) {
@@ -1642,6 +1671,7 @@ impl App {
                     self.send(command);
                 }
                 crate::mobile_hud::HudOut::Immersive(on) => crate::platform::set_immersive(on),
+                crate::mobile_hud::HudOut::Graphics(level) => self.apply_mobile_graphics(level),
                 crate::mobile_hud::HudOut::CloseShop => self.world.windows.multisell = None,
                 crate::mobile_hud::HudOut::ShowHelp => {
                     self.world.npc_html = Some(l2_net::game::packets::NpcHtmlMessage { npc_object_id: crate::mobile_hud::HELP_PAGE_ID, html: crate::mobile_hud::HELP_HTML.to_string(), item_id: 0 });
@@ -2218,6 +2248,9 @@ impl App {
             view.fade.fade_in(killer_world::observer::FADE_MS, 0);
         }
         self.rescue_me();
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            self.apply_mobile_graphics(self.mobile_hud.graphics());
+        }
         if let Err(error) = self.initialize_video_options() {
             log::warn!("Settings Video: {error}");
         }
@@ -2802,7 +2835,8 @@ impl App {
                 if self.dragging
                     && let (Some(last), Some(view)) = (self.last_cursor, self.world_view.as_mut())
                 {
-                    let (dx, dy) = (cursor.0 - last.0, cursor.1 - last.1);
+                    let speed = self.mobile_hud.camera_sensitivity();
+                    let (dx, dy) = ((cursor.0 - last.0) * speed, (cursor.1 - last.1) * speed);
                     if view.use_free {
                         view.free.look(dx, dy);
                     } else if !(self.world.camera_fixed && self.world.pending_click_target.is_some()) {

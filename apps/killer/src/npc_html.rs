@@ -408,6 +408,9 @@ pub fn action(action: &str, fields: &HashMap<String, String>) -> Option<NetComma
     if let Some(rest) = action.strip_prefix("bypass") {
         let rest = rest.trim_start();
         let rest = rest.strip_prefix("-h").map(str::trim_start).unwrap_or(rest);
+        // An empty field leaves no trailing space, as on the PC: `admin_move_to $qbox` with the
+        // box empty is `admin_move_to`, which opens the GM teleport list.
+        let rest = rest.trim_end();
         return (!rest.is_empty()).then(|| NetCommand::Bypass { command: rest.to_string() });
     }
     if let Some(rest) = action.strip_prefix("link") {
@@ -568,6 +571,14 @@ fn show_nodes(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, St
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_field_leaves_no_trailing_space() {
+        let fields = HashMap::from([("qbox".to_string(), String::new())]);
+        assert_eq!(action("bypass -h admin_move_to $qbox", &fields), Some(NetCommand::Bypass { command: "admin_move_to".into() }));
+    }
+
     use super::*;
 
     fn none(_: u32) -> Option<String> {

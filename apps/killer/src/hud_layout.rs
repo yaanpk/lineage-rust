@@ -169,6 +169,12 @@ pub struct HudLayout {
     /// The system message box above the chat is hidden (it shows by default, as on the PC).
     #[serde(default)]
     pub hide_system_box: bool,
+    /// Graphics quality: 0 média (default), 1 baixa, 2 alta.
+    #[serde(default)]
+    pub graphics: u8,
+    /// How fast dragging turns the camera, in percent; 0 means the default 100.
+    #[serde(default)]
+    pub camera_speed: u16,
 }
 
 impl HudLayout {

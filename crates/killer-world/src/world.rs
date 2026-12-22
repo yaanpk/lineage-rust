@@ -1365,6 +1365,9 @@ impl World {
                 let origin = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
                 let dest = Vec3::new(m.to_x as f32, m.to_y as f32, m.to_z as f32);
                 let me = self.is_me(m.object_id);
+                if self.target == Some(m.object_id) {
+                    log::info!("alvo {} anda de ({},{},{}) para ({},{},{})", m.object_id, m.x, m.y, m.z, m.to_x, m.to_y, m.to_z);
+                }
                 self.update(m.object_id, |e| {
                     if !me {
                         movement::adjust_pawn_location(e, origin);
@@ -1522,6 +1525,13 @@ impl World {
                 let origin = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
                 let target = self.find(m.target_id).map(|t| (t.position, t.collision_radius));
                 let me = self.is_me(m.object_id);
+                if me || self.is_me(m.target_id) {
+                    let from = self.find(m.object_id).map(|e| (e.position, e.collision_radius));
+                    log::info!(
+                        "MoveToPawn {} -> {} offset {} origem ({},{},{}) agora {:?} alvo {:?}",
+                        m.object_id, m.target_id, m.distance, m.x, m.y, m.z, from.map(|(p, r)| (p.x as i32, p.y as i32, p.z as i32, r)), target.map(|(p, r)| (p.x as i32, p.y as i32, p.z as i32, r))
+                    );
+                }
                 self.update(m.object_id, |e| {
                     if !me {
                         movement::adjust_pawn_location(e, origin);

@@ -1108,11 +1108,15 @@ impl MobileHud {
         let mut chosen = None;
         let locked = !self.layout.show_system_bars;
         let system_box = !self.layout.hide_system_box;
-        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 320.0, 220.0, |ui| {
+        let graphics = format!("Gráficos: {}", super::graphics_label(self.layout.graphics));
+        let speed = format!("Sensibilidade da câmera: {:.0}%", self.camera_sensitivity() * 100.0);
+        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 340.0, 320.0, |ui| {
             let entries = [
                 ("Editar HUD", "mover, aumentar e deixar transparente cada parte da tela".to_string()),
                 (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "esconde ou mostra as barras do celular".to_string()),
                 (if system_box { "Mensagens do sistema: ligadas" } else { "Mensagens do sistema: desligadas" }, "a caixinha acima do chat (itens usados, dano, etc.)".to_string()),
+                (graphics.as_str(), "toque para trocar: baixa (mais leve), média, alta (mais bonita)".to_string()),
+                (speed.as_str(), "toque para trocar: quanto a câmera gira ao arrastar o dedo".to_string()),
             ];
             for (i, (label, line)) in entries.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
@@ -1129,12 +1133,29 @@ impl MobileHud {
         match chosen {
             Some(0) => self.start_editing(),
             Some(1) => self.toggle_lock(),
-            Some(_) => {
-                self.layout.hide_system_box = !self.layout.hide_system_box;
+            Some(choice @ 2..=4) => {
+                match choice {
+                    2 => self.layout.hide_system_box = !self.layout.hide_system_box,
+                    3 => {
+                        // Baixa → Média → Alta → Baixa.
+                        self.layout.graphics = match self.layout.graphics {
+                            1 => 0,
+                            0 => 2,
+                            _ => 1,
+                        };
+                        self.pending.push(HudOut::Graphics(self.layout.graphics));
+                    }
+                    _ => {
+                        let now = if self.layout.camera_speed == 0 { 100 } else { self.layout.camera_speed };
+                        let at = super::CAMERA_SPEEDS.iter().position(|s| *s == now).unwrap_or(2);
+                        self.layout.camera_speed = super::CAMERA_SPEEDS[(at + 1) % super::CAMERA_SPEEDS.len()];
+                    }
+                }
                 if let Some(path) = &self.layout_path {
                     let _ = self.layout.save(path);
                 }
             }
+            Some(_) => {}
             None if closed => self.panel = Panel::None,
             None => {}
         }
