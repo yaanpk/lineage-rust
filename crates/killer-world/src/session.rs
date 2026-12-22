@@ -464,6 +464,8 @@ impl Session {
                     (Some(SessionEvent::Malformed { opcode, size: body.len() }), Vec::new(), None)
                 }
             },
+            // PartyMemberPosition: where the party is, for the map (same layout as High Five's).
+            0xba => world(l2_net::game::packets::read_party_member_position(body).map(WorldEvent::PartyMemberPosition)),
             cw::OP_INVENTORY_UPDATE => {
                 let update = cw::read_inventory_update(body);
                 if let Ok(update) = &update {

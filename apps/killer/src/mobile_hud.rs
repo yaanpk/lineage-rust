@@ -138,8 +138,11 @@ pub struct MobileHud {
     /// The big map: how far it shows from its middle, and how far it was dragged from you.
     map_range: f32,
     map_pan: Vec2,
-    /// The big map fills the screen.
-    map_max: bool,
+    /// The big map's size: 0 small, 1 normal, 2 the whole screen.
+    map_size: u8,
+    /// Which party member the map last centred on, and a short note under its buttons.
+    party_pick: usize,
+    map_note: Option<String>,
     /// The big map shows where the raid bosses live.
     map_raids: bool,
     /// The wheel slot being held (its index on the page and where it is), with Trocar / Remover.
@@ -212,7 +215,9 @@ impl Default for MobileHud {
             pvp: false,
             map_range: 30_000.0,
             map_pan: Vec2::ZERO,
-            map_max: false,
+            map_size: 1,
+            party_pick: 0,
+            map_note: None,
             map_raids: false,
             slot_menu: None,
             replace_slot: None,

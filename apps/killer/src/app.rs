@@ -241,7 +241,8 @@ fn item_label(hover: Hover<'_>, ui: &ui2d::GameUi, camera: &Camera, size: (f32,f
 
 /// Where nearby creatures' heads (and the target's feet) are on screen, for the phone HUD's
 /// names and selection ring.
-fn mobile_anchors(world: &World, camera: &Camera, size: egui::Vec2) -> Vec<crate::mobile_hud::Anchor> {
+fn mobile_anchors(world: &World, view: &WorldView, size: egui::Vec2) -> Vec<crate::mobile_hud::Anchor> {
+    let camera = &view.current();
     let Some(me) = world.me.as_ref() else { return Vec::new() };
     let size = (size.x, size.y);
     let to_pos = |p: [f32; 2]| egui::pos2(p[0], p[1]);
@@ -254,6 +255,13 @@ fn mobile_anchors(world: &World, camera: &Camera, size: egui::Vec2) -> Vec<crate
         // client's label formula), the feet one down.
         let half = entity.collision_height.max(8.0);
         let lift = characters::label_height(half, 1.0, entity.sitting, entity.dead) + 6.0;
+        // As on the PC, a name behind a wall or the ground is not drawn (the target keeps its
+        // ring and panel).
+        let top = entity.position + glam::Vec3::Z * half;
+        let seen = entity.object_id == me.object_id || world.target == Some(entity.object_id) || view.nearest(camera.eye, top).is_none_or(|hit| hit.distance >= camera.eye.distance(top) - 24.0);
+        if !seen {
+            continue;
+        }
         let Some(head) = characters::project(camera, size, entity.position + glam::Vec3::Z * lift) else { continue };
         let feet = characters::project(camera, size, entity.position - glam::Vec3::Z * half).map(to_pos).unwrap_or(to_pos(head));
         let ring = if world.target == Some(entity.object_id) {
@@ -3995,7 +4003,7 @@ impl App {
             painter.circle(center, radius * 0.4, egui::Color32::from_rgba_unmultiplied(235, 242, 255, 70), egui::Stroke::NONE);
         }
         if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.world_view.is_some() {
-            let anchors = self.world_view.as_ref().map(|wv| mobile_anchors(&self.world, &wv.current(), stage.egui.ctx.content_rect().size())).unwrap_or_default();
+            let anchors = self.world_view.as_ref().map(|wv| mobile_anchors(&self.world, wv, stage.egui.ctx.content_rect().size())).unwrap_or_default();
             let view = crate::mobile_hud::MobileView { world: &self.world, tables: self.tables.as_deref(), chat: self.chat.iter().collect(), client_root: &self.client_root, anchors };
             self.mobile_hud.paint(&stage.egui.ctx, &view);
         }

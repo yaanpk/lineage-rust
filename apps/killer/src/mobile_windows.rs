@@ -957,10 +957,15 @@ impl MobileHud {
         let range = self.map_range.clamp(MIN_RANGE, max_range);
         // As wide as the square map plus the buttons beside it, no wider; maximized, the whole
         // screen.
-        let map_height = if self.map_max { screen.height() - 16.0 } else { screen.height() * 0.76 };
+        let map_height = match self.map_size {
+            0 => screen.height() * 0.56,
+            1 => screen.height() * 0.76,
+            _ => screen.height() - 16.0,
+        };
         let map_side = map_height - 76.0;
         let map_width = map_side + 170.0;
-        let mut toggle_max = false;
+        let mut size_step = 0i8;
+        let mut find_party = false;
         let mut toggle_raids = false;
         let closed = Self::framed_window_sized(ctx, "m_win_map", "Mapa", screen, map_width, map_height, |ui| {
             let Some(me) = view.world.me.as_ref() else { return };
@@ -1025,8 +1030,17 @@ impl MobileHud {
                 p.add(egui::Shape::convex_polygon(arrow, Color32::from_rgb(255, 235, 120), Stroke::new(1.5, Color32::BLACK)));
                 ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
                 ui.vertical(|ui| {
-                    if text_button(ui, if self.map_max { "Restaurar" } else { "Maximizar" }, vec2(130.0, 32.0), self.map_max, PANEL) {
-                        toggle_max = true;
+                    ui.horizontal(|ui| {
+                        if text_button(ui, "Menor", vec2(62.0, 32.0), false, PANEL) {
+                            size_step = -1;
+                        }
+                        if text_button(ui, "Maior", vec2(62.0, 32.0), false, PANEL) {
+                            size_step = 1;
+                        }
+                    });
+                    // The PC's party locator: centres the map on the next party member.
+                    if text_button(ui, "Party", vec2(130.0, 32.0), false, PANEL) {
+                        find_party = true;
                     }
                     if text_button(ui, "Raid Boss", vec2(130.0, 32.0), self.map_raids, PANEL) {
                         toggle_raids = true;
@@ -1045,12 +1059,26 @@ impl MobileHud {
                         recenter = true;
                     }
                     ui.label(egui::RichText::new("arraste para mover").size(10.0).color(Color32::from_gray(150)));
+                    if let Some(note) = &self.map_note {
+                        ui.label(egui::RichText::new(note).size(11.0).color(Color32::from_rgb(255, 200, 120)));
+                    }
                 });
             });
         });
         self.map_range = (range * zoom).clamp(MIN_RANGE, max_range);
-        if toggle_max {
-            self.map_max = !self.map_max;
+        self.map_size = (self.map_size as i8 + size_step).clamp(0, 2) as u8;
+        if find_party {
+            let me = view.world.me.as_ref();
+            let members: Vec<[i32; 3]> = view.world.party.positions.iter().filter(|(id, _)| Some(**id) != me.map(|m| m.object_id)).map(|(_, p)| *p).collect();
+            match (members.is_empty(), me) {
+                (false, Some(me)) => {
+                    self.party_pick = (self.party_pick + 1) % members.len();
+                    let p = members[self.party_pick];
+                    self.map_pan = vec2(p[0] as f32 - me.position.x, p[1] as f32 - me.position.y);
+                    self.map_range = self.map_range.min(20_000.0);
+                }
+                _ => self.map_note = Some("Você não está em uma party.".into()),
+            }
         }
         if toggle_raids {
             self.map_raids = !self.map_raids;
@@ -1060,6 +1088,7 @@ impl MobileHud {
         }
         if closed {
             self.panel = Panel::None;
+            self.map_note = None;
         }
     }
 
