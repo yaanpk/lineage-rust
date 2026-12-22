@@ -138,6 +138,10 @@ pub struct MobileHud {
     /// The big map: how far it shows from its middle, and how far it was dragged from you.
     map_range: f32,
     map_pan: Vec2,
+    /// The big map fills the screen.
+    map_max: bool,
+    /// The big map shows where the raid bosses live.
+    map_raids: bool,
     /// The wheel slot being held (its index on the page and where it is), with Trocar / Remover.
     slot_menu: Option<(i32, Pos2)>,
     /// A slot whose skill is being swapped: the next skill or item put on the wheel goes there.
@@ -208,6 +212,8 @@ impl Default for MobileHud {
             pvp: false,
             map_range: 30_000.0,
             map_pan: Vec2::ZERO,
+            map_max: false,
+            map_raids: false,
             slot_menu: None,
             replace_slot: None,
             auto_play_sent: (f64::NEG_INFINITY, 0),
@@ -2541,7 +2547,8 @@ mod preview {
             Ok("tinfo") => hud.target_info = true,
             Ok("map") => {
                 hud.panel = Panel::Map;
-                hud.map_range = 260_000.0;
+                hud.map_range = 40_000.0;
+                hud.map_raids = true;
             }
             Ok("slot") => hud.slot_menu = Some((2, pos2(800.0, 300.0))),
             Ok("system") => hud.panel = Panel::System,

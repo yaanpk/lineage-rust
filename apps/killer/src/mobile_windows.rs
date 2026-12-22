@@ -955,10 +955,14 @@ impl MobileHud {
         let mut zoom = 1.0f32;
         let mut recenter = false;
         let range = self.map_range.clamp(MIN_RANGE, max_range);
-        // As wide as the square map plus the legend beside it, no wider.
-        let map_side = screen.height() * 0.76 - 76.0;
+        // As wide as the square map plus the buttons beside it, no wider; maximized, the whole
+        // screen.
+        let map_height = if self.map_max { screen.height() - 16.0 } else { screen.height() * 0.76 };
+        let map_side = map_height - 76.0;
         let map_width = map_side + 170.0;
-        let closed = Self::framed_window_wide(ctx, "m_win_map", "Mapa", screen, map_width, |ui| {
+        let mut toggle_max = false;
+        let mut toggle_raids = false;
+        let closed = Self::framed_window_sized(ctx, "m_win_map", "Mapa", screen, map_width, map_height, |ui| {
             let Some(me) = view.world.me.as_ref() else { return };
             let side = (ui.available_height() - 8.0).min(ui.available_width() - 150.0).max(120.0);
             ui.horizontal(|ui| {
@@ -986,37 +990,48 @@ impl MobileHud {
                 let center = field.center();
                 self.paint_world_map(&p, field, middle, scale);
                 let at = |x: f32, y: f32| center + (vec2(x, y) - middle) * scale;
-                for entity in view.world.entities.values() {
-                    let spot = at(entity.position.x, entity.position.y);
-                    if !field.contains(spot) {
+                // As the PC's map: no creatures, only you, your party and, when asked, the raid
+                // bosses.
+                if self.map_raids {
+                    let names = range < 60_000.0;
+                    for raid in view.tables.map(|t| t.raids.as_slice()).unwrap_or_default() {
+                        let spot = at(raid.position[0], raid.position[1]);
+                        if !field.contains(spot) {
+                            continue;
+                        }
+                        let diamond = vec![spot + vec2(0.0, -5.0), spot + vec2(5.0, 0.0), spot + vec2(0.0, 5.0), spot + vec2(-5.0, 0.0)];
+                        p.add(egui::Shape::convex_polygon(diamond, Color32::from_rgb(255, 140, 50), Stroke::new(1.0, Color32::BLACK)));
+                        if names {
+                            let name = view.tables.and_then(|t| t.npcname.get(&raid.npc_id)).map(|n| n.name.clone()).unwrap_or_default();
+                            p.text(spot + vec2(7.0, 0.0), Align2::LEFT_CENTER, format!("{name} ({})", raid.level), FontId::proportional(10.0), Color32::from_rgb(255, 190, 120));
+                        }
+                    }
+                }
+                for (object_id, position) in view.world.party.positions.iter() {
+                    if Some(*object_id) == view.world.me.as_ref().map(|me| me.object_id) {
                         continue;
                     }
-                    let color = match entity.kind {
-                        EntityKind::Npc { attackable: true, .. } => Color32::from_rgb(230, 80, 70),
-                        EntityKind::Npc { .. } => Color32::from_rgb(90, 210, 120),
-                        EntityKind::Player { .. } => Color32::from_rgb(90, 150, 255),
-                        EntityKind::Item { .. } => Color32::from_rgb(240, 210, 80),
-                    };
-                    p.circle_filled(spot, if Some(entity.object_id) == view.world.target { 5.0 } else { 3.0 }, color);
+                    let spot = at(position[0] as f32, position[1] as f32);
+                    if field.contains(spot) {
+                        p.circle_filled(spot, 5.0, Color32::BLACK);
+                        p.circle_filled(spot, 3.8, Color32::from_rgb(90, 150, 255));
+                    }
                 }
+                // You: a triangle pointing where you face.
                 let mine = at(me_xy.x, me_xy.y);
-                p.circle_filled(mine, 6.0, Color32::BLACK);
-                p.circle_filled(mine, 4.5, Color32::WHITE);
+                let angle = me.heading as f32 / 65536.0 * std::f32::consts::TAU;
+                let (dir, side) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
+                let arrow = vec![mine + dir * 9.0, mine - dir * 6.0 + side * 6.0, mine - dir * 3.0, mine - dir * 6.0 - side * 6.0];
+                p.add(egui::Shape::convex_polygon(arrow, Color32::from_rgb(255, 235, 120), Stroke::new(1.5, Color32::BLACK)));
                 ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
                 ui.vertical(|ui| {
-                    for (color, label) in [
-                        (Color32::from_rgb(230, 80, 70), "Monstros"),
-                        (Color32::from_rgb(90, 210, 120), "NPCs"),
-                        (Color32::from_rgb(90, 150, 255), "Jogadores"),
-                        (Color32::from_rgb(240, 210, 80), "Itens"),
-                    ] {
-                        ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, color);
-                            ui.label(egui::RichText::new(label).size(12.0).color(Color32::from_gray(210)));
-                        });
+                    if text_button(ui, if self.map_max { "Restaurar" } else { "Maximizar" }, vec2(130.0, 32.0), self.map_max, PANEL) {
+                        toggle_max = true;
                     }
-                    ui.add_space(8.0);
+                    if text_button(ui, "Raid Boss", vec2(130.0, 32.0), self.map_raids, PANEL) {
+                        toggle_raids = true;
+                    }
+                    ui.add_space(6.0);
                     ui.label(egui::RichText::new(format!("{:.0}, {:.0}", me.position.x, me.position.y)).size(11.0).color(Color32::from_gray(170)));
                     ui.horizontal(|ui| {
                         if glyph_button(ui, Glyph::Plus, vec2(40.0, 34.0)) {
@@ -1034,6 +1049,12 @@ impl MobileHud {
             });
         });
         self.map_range = (range * zoom).clamp(MIN_RANGE, max_range);
+        if toggle_max {
+            self.map_max = !self.map_max;
+        }
+        if toggle_raids {
+            self.map_raids = !self.map_raids;
+        }
         if recenter {
             self.map_pan = Vec2::ZERO;
         }

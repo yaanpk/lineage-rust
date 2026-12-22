@@ -82,6 +82,8 @@ pub struct DatTables {
     pub recipe_order: Vec<i32>,
     pub skillgrp: SkillTable,
     pub zonename: Vec<ZoneName>,
+    /// Classic's raid bosses and where they live (empty elsewhere).
+    pub raids: Vec<l2_dat::classic::RaidSpot>,
     pub castlename: HashMap<u32, l2_dat::castlename::Castle>,
     pub staticobject: HashMap<u32, String>,
     pub anim_names: HashMap<String, AnimSet>,
@@ -772,6 +774,11 @@ impl Client {
             eula: self.table_as_strict(&language.table_name("eula"), l2_dat::eula::read_as).ok(),
             warning_notice: self.table(&language.table_name("warningnotice"), l2_dat::warningnotice::read).ok(),
             credits: self.table(&language.table_name("creditgrp"), l2_dat::creditgrp::read).unwrap_or_default(),
+            raids: if classic_names.is_empty() {
+                Vec::new()
+            } else {
+                self.read_system_file(&language.table_name("raiddata")).ok().and_then(|body| l2_dat::classic::read_raid_data(&body).ok()).unwrap_or_default()
+            },
             questname: questname::by_id_state(self.table_as(&language.table_name("questname"), questname::read_as)?),
             npcname: npc_names,
             systemmsg: by_id(self.table_as(&language.table_name("systemmsg"), systemmsg::read_as)?, |m| m.id),

@@ -745,3 +745,40 @@ pub fn read_actionname(body: &[u8], names: &[String]) -> Result<Vec<crate::actio
     }
     Ok(out)
 }
+
+/// Where a raid boss lives, from `RaidData_Classic-*.dat`: the PC map's raid boss list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RaidSpot {
+    pub npc_id: u32,
+    pub level: u32,
+    pub position: [f32; 3],
+}
+
+/// `RaidData_Classic-*.dat`: rows of u32 index, npc id, level, area, then the position as three
+/// floats and a tail of flags whose length varies; each row is found by its running index.
+pub fn read_raid_data(body: &[u8]) -> Result<Vec<RaidSpot>, Error> {
+    let u32_at = |o: usize| body.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let f32_at = |o: usize| u32_at(o).map(f32::from_bits);
+    let count = u32_at(0).ok_or(Error::Truncated(0))? as usize;
+    let mut out = Vec::with_capacity(count.min(4096));
+    let mut o = 4;
+    let mut index = u32_at(o).unwrap_or(0);
+    while out.len() < count {
+        let (Some(npc_id), Some(level), Some(x), Some(y), Some(z)) = (u32_at(o + 4), u32_at(o + 8), f32_at(o + 16), f32_at(o + 20), f32_at(o + 24)) else { break };
+        out.push(RaidSpot { npc_id, level, position: [x, y, z] });
+        // The next row starts where a slightly larger index is (the file skips some), a few
+        // dozen bytes on.
+        let found = (o + 28..(o + 28 + 160).min(body.len().saturating_sub(8))).find_map(|p| {
+            let next = u32_at(p)?;
+            (next > index && next <= index + 16 && u32_at(p + 4).is_some_and(|id| (1_000..100_000).contains(&id))).then_some((p, next))
+        });
+        match found {
+            Some((p, next)) => {
+                o = p;
+                index = next;
+            }
+            None => break,
+        }
+    }
+    Ok(out)
+}
