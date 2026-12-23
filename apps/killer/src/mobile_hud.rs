@@ -1019,12 +1019,11 @@ impl MobileHud {
         };
         let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
         let nodes = self.dialog.nodes(&html.html, &sysstring).to_vec();
-        // Sits between the status panel and the menu, under the target, so
-        // the HP bars and buffs stay visible and the action row stays free.
-        let left = screen.left() + STATUS_W + 14.0;
-        let width = (screen.width() * 0.36).clamp(260.0, 380.0).min(screen.right() - 12.0 - WHEEL_OUTER - 2.0 * ATTACK_R - left);
-        let top = screen.top() + 72.0;
-        let max_height = screen.bottom() - 52.0 - top - 16.0;
+        // Keep the dialogue readable even when the side HUD leaves little room.
+        let width = (screen.width() * 0.50).clamp(360.0, 540.0).min((screen.width() - 36.0).max(1.0));
+        let max_height = (screen.height() * 0.82).min(620.0);
+        let left = screen.center().x - (width + 20.0) * 0.5;
+        let top = screen.center().y - max_height * 0.5;
         let frame = egui::Frame::new()
             .fill(Color32::from_rgba_premultiplied(18, 14, 10, 236))
             .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
@@ -1032,7 +1031,7 @@ impl MobileHud {
             .inner_margin(egui::Margin::same(8));
         let mut close = false;
         let mut clicked = None;
-        let html_pos = window_pos(ctx, "m_html", pos2(left, top), vec2(width + 16.0, 120.0), screen);
+        let html_pos = window_pos(ctx, "m_html", pos2(left, top), vec2(width + 20.0, max_height), screen);
         let mut dragged = Vec2::ZERO;
         egui::Area::new(egui::Id::new("m_html"))
             .fixed_pos(html_pos)
@@ -1041,17 +1040,18 @@ impl MobileHud {
                 frame.show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
-                        let (bar, handle) = ui.allocate_exact_size(vec2(ui.available_width() - 44.0, 32.0), Sense::drag());
-                        ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, &title, FontId::proportional(14.0), GOLD);
+                        let (bar, handle) = ui.allocate_exact_size(vec2((ui.available_width() - 52.0).max(1.0), 40.0), Sense::drag());
+                        ui.painter().with_clip_rect(bar).text(bar.left_center(), Align2::LEFT_CENTER, &title, FontId::proportional(17.0), GOLD);
                         dragged = handle.drag_delta();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if glyph_button(ui, Glyph::Close, vec2(38.0, 32.0)) {
+                            if glyph_button(ui, Glyph::Close, vec2(42.0, 40.0)) {
                                 close = true;
                             }
                         });
                     });
                     ui.add(egui::Separator::default().spacing(4.0));
-                    egui::ScrollArea::vertical().max_height(max_height - 40.0).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height((max_height - 84.0).max(1.0)).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.set_min_height((max_height - 84.0).clamp(0.0, 156.0));
                         clicked = crate::npc_html::show(ui, &nodes, &mut self.dialog.fields);
                     });
                 });

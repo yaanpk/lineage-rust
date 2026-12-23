@@ -477,7 +477,7 @@ pub fn show(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, Stri
     clicked
 }
 
-const SIZE: f32 = 13.0;
+const SIZE: f32 = 16.0;
 
 /// `in_cell`: inside a table cell, where buttons and fields take the cell's width, side by side
 /// with the next cell, as on the PC.
@@ -514,8 +514,8 @@ fn show_nodes(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, St
                     .fill(Color32::from_rgb(58, 48, 34))
                     .stroke(egui::Stroke::new(1.0, Color32::from_rgb(140, 115, 70)))
                     .corner_radius(4.0)
-                    .wrap_mode(egui::TextWrapMode::Truncate)
-                    .min_size(egui::vec2(ui.available_width(), if in_cell { 32.0 } else { 30.0 }));
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .min_size(egui::vec2(ui.available_width(), if in_cell { 38.0 } else { 42.0 }));
                 let response = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(button)).inner;
                 if response.clicked() {
                     *clicked = Some(action.clone());
