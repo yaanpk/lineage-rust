@@ -246,6 +246,7 @@ fn mobile_anchors(world: &World, view: &WorldView, size: egui::Vec2) -> Vec<crat
     let Some(me) = world.me.as_ref() else { return Vec::new() };
     let size = (size.x, size.y);
     let to_pos = |p: [f32; 2]| egui::pos2(p[0], p[1]);
+    let Some(projection) = characters::Projection::new(camera, size) else { return Vec::new() };
     let mut anchors = Vec::new();
     for entity in world.entities.values().chain(std::iter::once(me)) {
         if entity.position.distance(me.position) > 2500.0 {
@@ -255,6 +256,7 @@ fn mobile_anchors(world: &World, view: &WorldView, size: egui::Vec2) -> Vec<crat
         // client's label formula), the feet one down.
         let half = entity.collision_height.max(8.0);
         let lift = characters::label_height(half, 1.0, entity.sitting, entity.dead) + 6.0;
+        let Some(head) = projection.point(entity.position + glam::Vec3::Z * lift) else { continue };
         // As on the PC, a name behind a wall or the ground is not drawn (the target keeps its
         // ring and panel).
         let top = entity.position + glam::Vec3::Z * half;
@@ -262,8 +264,7 @@ fn mobile_anchors(world: &World, view: &WorldView, size: egui::Vec2) -> Vec<crat
         if !seen {
             continue;
         }
-        let Some(head) = characters::project(camera, size, entity.position + glam::Vec3::Z * lift) else { continue };
-        let feet = characters::project(camera, size, entity.position - glam::Vec3::Z * half).map(to_pos).unwrap_or(to_pos(head));
+        let feet = projection.point(entity.position - glam::Vec3::Z * half).map(to_pos).unwrap_or(to_pos(head));
         let ring = if world.target == Some(entity.object_id) {
             let radius = (entity.collision_radius * 1.6).max(14.0);
             (0..24)
@@ -405,6 +406,7 @@ pub struct App {
     quit: bool,
     /// In the background on a phone: no surface to draw to until `resumed`.
     suspended: bool,
+    retry_surface: Option<Instant>,
     started: Instant,
     first_frame: bool,
     audio: Option<crate::ui_audio_host::AudioHost>,
@@ -580,6 +582,7 @@ impl App {
             back_pressed_at: None,
             quit: false,
             suspended: false,
+            retry_surface: None,
             started: Instant::now(),
             first_frame: true,
             audio: None,
@@ -3957,7 +3960,8 @@ impl App {
         let Some(stage) = self.stage.as_mut() else {
             return;
         };
-        let surface = match stage.gpu.surface.get_current_texture() {
+        let Some(output) = stage.gpu.surface.as_ref() else { return };
+        let surface = match output.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 stage.gpu.reconfigure();
@@ -4396,10 +4400,18 @@ impl App {
 }
 
 impl ApplicationHandler for App {
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         if cfg!(any(target_os = "android", target_os = "ios")) && self.stage.is_some() {
             log::info!("app em segundo plano: desenho pausado");
             self.suspended = true;
+            self.retry_surface = None;
+            if let Some(stage) = self.stage.as_mut() {
+                stage.gpu.surface = None;
+            }
+            self.joystick.reset();
+            self.touches = Default::default();
+            self.mobile_hud.captured.clear();
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
         }
     }
 
@@ -4409,8 +4421,16 @@ impl ApplicationHandler for App {
             if self.suspended {
                 match stage.gpu.recreate_surface(stage.window.clone()) {
                     Ok(()) => log::info!("voltou do segundo plano: superfície recriada"),
-                    Err(error) => log::error!("voltou do segundo plano: superfície: {error}"),
+                    Err(error) => {
+                        log::error!("Falha ao recriar superfície: {error}");
+                        let retry = Instant::now() + Duration::from_millis(500);
+                        self.retry_surface = Some(retry);
+                        event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(retry));
+                        return;
+                    }
                 }
+                self.retry_surface = None;
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
                 self.suspended = false;
                 crate::platform::reapply();
                 self.last_frame = Instant::now();
@@ -4605,7 +4625,13 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.suspended {
+            if self.retry_surface.is_some_and(|at| Instant::now() >= at) {
+                self.resumed(event_loop);
+            }
+            return;
+        }
         if self.splash.is_some() && self.splash_finished() {
             if let Some(stage) = &self.stage {
                 stage.window.set_visible(true);

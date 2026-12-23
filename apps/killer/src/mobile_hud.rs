@@ -112,8 +112,8 @@ pub struct MobileHud {
     chat_text: String,
     /// The chat line just opened: its text box takes the focus (and the keyboard) once.
     chat_focus: bool,
-    /// The touch the HUD took on its `Started`, so the rest of that finger goes to egui too.
-    captured: Option<u64>,
+    /// Track each finger independently until it ends or is cancelled.
+    pub(crate) captured: std::collections::HashSet<u64>,
     pub pending: Vec<HudOut>,
     inv_filter: usize,
     ctrl: bool,
@@ -197,7 +197,7 @@ impl Default for MobileHud {
             chat_open: false,
             chat_text: String::new(),
             chat_focus: false,
-            captured: None,
+            captured: Default::default(),
             pending: Vec::new(),
             inv_filter: 0,
             ctrl: false,
@@ -272,6 +272,7 @@ impl MobileHud {
     pub fn captures(&mut self, ctx: &egui::Context, touch: &winit::event::Touch) -> bool {
         use winit::event::TouchPhase;
         if self.editor.is_some() {
+            self.captured.clear();
             // While editing, every touch is the editor's: nothing moves the character.
             return true;
         }
@@ -281,18 +282,12 @@ impl MobileHud {
             TouchPhase::Started => {
                 let over = self.covers(ctx, pos);
                 if over {
-                    self.captured = Some(touch.id);
+                    self.captured.insert(touch.id);
                 }
                 over
             }
-            TouchPhase::Moved => self.captured == Some(touch.id),
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                let mine = self.captured == Some(touch.id);
-                if mine {
-                    self.captured = None;
-                }
-                mine
-            }
+            TouchPhase::Moved => self.captured.contains(&touch.id),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.captured.remove(&touch.id),
         }
     }
 
