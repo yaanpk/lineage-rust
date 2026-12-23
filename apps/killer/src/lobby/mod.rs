@@ -269,7 +269,11 @@ pub fn load_lobby(
             return;
         }
     };
-    let stamp = crate::scene_cache::stamp(&mut client, &raw);
+    let mut stamp = crate::scene_cache::stamp(&mut client, &raw);
+    if l2_dat::classic_protocol().is_some() {
+        // Older phone builds cached an empty lobby under the same map name.
+        stamp.include(b"classic-lobby-geometry-v1");
+    }
     let cache = SceneCache::default_dir();
     let cached = cache.as_ref().and_then(|cache| cache.read(&path, &stamp));
     lap(&format!("cache da cena ({})", if cached.is_some() { "acertou" } else { "ausente" }));
@@ -313,13 +317,11 @@ pub fn load_lobby(
     };
     let mut scene = scene;
     if l2_dat::classic_protocol().is_some() {
-        // The Classic lobby is a stone box with hundreds of glowing emitters: heavy on a phone and
-        // mostly glare. The selection shows the character alone, on the lobby's fog colour.
-        scene.draws.clear();
+        // Keep the lobby floor, scenery and sky. Suppress the dense glow effects on mobile.
+        log::info!("Classic lobby: {} draws, {} sky bodies", scene.draws.len(), scene.sky_bodies.len());
         scene.emitters.clear();
         scene.flares.clear();
         scene.coronas.clear();
-        scene.sky_bodies.clear();
         scene.projectors.clear();
     }
     let scene = Arc::new(scene);
@@ -429,13 +431,17 @@ pub fn lobby_entity(object_id: i32, look: PawnLook, spot: Spot) -> Entity {
 /// Classic clients ship an empty `Logongrp`: their selection shows one character, in front of
 /// the `Default_Warp` camera of `Lobby01`. Every spot is that one.
 pub fn classic_logongrp(book: &SceneBook) -> Option<Logongrp> {
+    let spot = classic_spot(book, "Default_Warp")?;
+    Some(Logongrp { slots: [spot; l2_dat::logongrp::SELECT_SLOTS], center: spot, stage: [Spot::default(); l2_dat::logongrp::STAGE_SLOTS] })
+}
+
+fn classic_spot(book: &SceneBook, tag: &str) -> Option<Spot> {
     const DISTANCE: f32 = 95.0;
-    let camera = book.warp_placement("Default_Warp")?;
+    let camera = book.warp_placement(tag)?;
     let yaw = camera.rotation[1] as f32 / crate::camera::UE_UNITS_PER_TURN * std::f32::consts::TAU;
     let [x, y, z] = camera.location;
     let facing = (camera.rotation[1] as f32 + crate::camera::UE_UNITS_PER_TURN / 2.0).rem_euclid(crate::camera::UE_UNITS_PER_TURN);
-    let spot = Spot { x: x + yaw.cos() * DISTANCE, y: y + yaw.sin() * DISTANCE, z, yaw: facing };
-    Some(Logongrp { slots: [spot; l2_dat::logongrp::SELECT_SLOTS], center: spot, stage: [Spot::default(); l2_dat::logongrp::STAGE_SLOTS] })
+    Some(Spot { x: x + yaw.cos() * DISTANCE, y: y + yaw.sin() * DISTANCE, z, yaw: facing })
 }
 
 /// The Classic selection camera: the race's own scene when the lobby has one.
@@ -637,7 +643,7 @@ impl Lobby {
         };
         let classic = l2_dat::classic_protocol().is_some();
         self.camera = match (classic, screen) {
-            (true, LobbyScreen::Characters) => view.book.play(classic_select_tag(&view.book, self.characters.first().map(|c| c.race)), false),
+            (true, LobbyScreen::Characters) => view.book.play(classic_select_tag(&view.book, self.characters.get(self.selected.unwrap_or(0)).map(|c| c.race)), false),
             (true, LobbyScreen::Login | LobbyScreen::Servers) => view.book.play("LOGON_WARP", false),
             _ => killer_world::lobby_camera::move_camera_by_state(state).and_then(|tag| view.book.play(tag, false)),
         };
@@ -672,9 +678,11 @@ impl Lobby {
             // One character at a time, the selected one or the first.
             let slot = self.selected.unwrap_or(0);
             if let Some(entry) = self.characters.get(slot) {
-                // No floor is drawn: stand the pawn so the camera, level with the spot, frames it.
-                let mut entity = select_entity(slot, entry, view.logongrp.center);
-                entity.position.z = view.logongrp.center.z - entity.collision_height * 0.4;
+                // Keep the pawn in front of the active race camera, including Orc and Dwarf.
+                let tag = classic_select_tag(&view.book, Some(entry.race));
+                let spot = classic_spot(&view.book, tag).unwrap_or(view.logongrp.center);
+                let mut entity = select_entity(slot, entry, spot);
+                entity.position.z = spot.z - entity.collision_height * 0.4;
                 self.world.entities.insert(entity.object_id, entity);
             }
             return;
