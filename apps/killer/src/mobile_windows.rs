@@ -123,7 +123,7 @@ impl MobileHud {
         let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.2.to_string()))).collect();
         let mut open = None;
         // One row, so it fits between the minimap and the skill wheel.
-        let closed = Self::framed_window_sized(ctx, "m_win_menu", "Menu", screen, 390.0, 150.0, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_menu", "Menu", screen, |ui| {
             let width = ui.available_width();
             const COLUMNS: usize = 5;
             let (w, h, gap) = ((width - (COLUMNS - 1) as f32 * 6.0) / COLUMNS as f32, 76.0, 6.0);
@@ -208,56 +208,12 @@ impl MobileHud {
         let mut tab = self.inv_filter;
         let mut tapped: Option<i32> = None;
         let mut action = None;
-        let width = (screen.width() * 0.86).clamp(320.0, 760.0);
-        let closed = Self::framed_window_wide(ctx, "m_win_inventory", "Inventário", screen, width, |ui| {
-            let full = ui.available_rect_before_wrap();
-            let bottom_h = 30.0 + if picked.is_some() { 48.0 } else { 0.0 };
-            let body_h = (full.height() - bottom_h).max(120.0);
-            // The doll: the client's slot art, rows packed so it fits the phone's height.
-            let scale = body_h / PAPERDOLL_H;
-            let doll = Rect::from_min_size(full.min, vec2(PAPERDOLL_W * scale, body_h));
-            ui.painter().rect_filled(doll, CornerRadius::same(4), Color32::from_rgb(20, 18, 15));
-            ui.painter().rect_stroke(doll, CornerRadius::same(4), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-            for (k, place) in PAPERDOLL.iter().enumerate() {
-                let rect = Rect::from_min_size(doll.min + vec2(place.at.0, place.at.1) * scale, vec2(36.0, 36.0) * scale);
-                let response = ui.interact(rect, egui::Id::new(("m_doll", k)), Sense::click());
-                let p = ui.painter();
-                match (place.art, slot_art) {
-                    (Some((u, v)), Some(art)) => {
-                        p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
-                    }
-                    _ => match empty_slot {
-                        Some(texture) => {
-                            p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(36.0 / 64.0, 36.0 / 64.0)), Color32::WHITE);
-                        }
-                        None => {
-                            p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(40, 38, 34));
-                        }
-                    },
-                }
-                if let Some(item) = &worn[k] {
-                    p.rect_filled(rect.shrink(1.0), CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
-                    if let Some(texture) = worn_icons[k] {
-                        p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    if item.enchant > 0 {
-                        outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.0);
-                    }
-                    if picked.as_ref().is_some_and(|i| i.object_id == item.object_id) {
-                        p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.5, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
-                    }
-                    if response.clicked() {
-                        tapped = Some(item.object_id);
-                    }
-                }
-            }
-            // The bag.
-            let bag = Rect::from_min_max(pos2(doll.right() + 8.0, full.top()), pos2(full.right(), full.top() + body_h));
-            let mut bag_ui = ui.new_child(egui::UiBuilder::new().max_rect(bag).layout(egui::Layout::top_down(egui::Align::Min)));
-            let bag_ui = &mut bag_ui;
-            bag_ui.horizontal(|ui| {
+        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let tab_width = ((ui.available_width() - 62.0) / TABS.len() as f32).max(24.0);
                 for (i, (label, _)) in TABS.iter().enumerate() {
-                    let (rect, response) = ui.allocate_exact_size(vec2(((bag.width() - 70.0) / TABS.len() as f32 - 3.0).clamp(36.0, 70.0), 28.0), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(tab_width, 28.0), Sense::click());
                     let on = tab == i;
                     let p = ui.painter();
                     p.rect(rect, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, if on { Color32::from_rgb(82, 64, 34) } else { Color32::from_rgb(28, 24, 19) }, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
@@ -276,8 +232,55 @@ impl MobileHud {
                 let count = if limit > 0 { format!("({used}/{limit})") } else { format!("({used})") };
                 ui.label(egui::RichText::new(count).size(11.5).color(Color32::from_gray(190)));
             });
-            bag_ui.painter().line_segment([pos2(bag.left(), bag.top() + 30.0), pos2(bag.right(), bag.top() + 30.0)], Stroke::new(1.0, GOLD));
-            bag_ui.add_space(4.0);
+            let full = ui.available_rect_before_wrap();
+            let bottom_h = 30.0 + if picked.is_some() { 48.0 } else { 0.0 };
+            let body_h = (full.height() - bottom_h - 6.0).max(60.0);
+            // Scroll worn gear separately so picking an item does not shrink the hit targets.
+            let doll_area = Rect::from_min_size(full.min, vec2(full.width() * 0.48, body_h));
+            let mut gear = ui.new_child(egui::UiBuilder::new().max_rect(doll_area).layout(egui::Layout::top_down(egui::Align::Min)));
+            egui::ScrollArea::vertical().id_salt("inv_gear").auto_shrink([false, false]).show(&mut gear, |ui| {
+                let scale = ui.available_width() / PAPERDOLL_W;
+                let (doll, _) = ui.allocate_exact_size(vec2(PAPERDOLL_W, PAPERDOLL_H) * scale, Sense::hover());
+                ui.painter().rect_filled(doll, CornerRadius::same(4), Color32::from_rgb(20, 18, 15));
+                ui.painter().rect_stroke(doll, CornerRadius::same(4), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                for (k, place) in PAPERDOLL.iter().enumerate() {
+                    let rect = Rect::from_min_size(doll.min + vec2(place.at.0, place.at.1) * scale, vec2(36.0, 36.0) * scale);
+                    let response = ui.interact(rect, egui::Id::new(("m_doll", k)), Sense::click());
+                    let p = ui.painter();
+                    match (place.art, slot_art) {
+                        (Some((u, v)), Some(art)) => {
+                            p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
+                        }
+                        _ => match empty_slot {
+                            Some(texture) => {
+                                p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(36.0 / 64.0, 36.0 / 64.0)), Color32::WHITE);
+                            }
+                            None => {
+                                p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(40, 38, 34));
+                            }
+                        },
+                    }
+                    if let Some(item) = &worn[k] {
+                        p.rect_filled(rect.shrink(1.0), CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
+                        if let Some(texture) = worn_icons[k] {
+                            p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if item.enchant > 0 {
+                            outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.0);
+                        }
+                        if picked.as_ref().is_some_and(|i| i.object_id == item.object_id) {
+                            p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.5, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
+                        }
+                        if response.clicked() {
+                            tapped = Some(item.object_id);
+                        }
+                    }
+                }
+            });
+            // The bag.
+            let bag = Rect::from_min_max(pos2(doll_area.right() + 8.0, full.top()), pos2(full.right(), full.top() + body_h));
+            let mut bag_ui = ui.new_child(egui::UiBuilder::new().max_rect(bag).layout(egui::Layout::top_down(egui::Align::Min)));
+            let bag_ui = &mut bag_ui;
             egui::ScrollArea::vertical().id_salt("inv_grid").auto_shrink([false, false]).show(bag_ui, |ui| {
                 let columns = (((ui.available_width() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize).max(1);
                 let rows_fill = ((ui.available_height() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize;
@@ -323,7 +326,7 @@ impl MobileHud {
                     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                let (rect, _) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(122.0, 22.0), Sense::hover());
                 ui.painter().rect(rect, CornerRadius::same(2), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, Color32::from_rgb(70, 62, 48)), egui::StrokeKind::Inside);
                 ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(12.5), Color32::WHITE);
                 ui.add_space(10.0);
@@ -505,9 +508,8 @@ impl MobileHud {
         let mut amount = self.shop_amount.max(1);
         let mut tapped = None;
         let mut buy = false;
-        let width = (screen.width() * 0.7).clamp(320.0, 640.0);
-        let closed = Self::framed_window_wide(ctx, "m_win_shop", "Loja", screen, width, |ui| {
-            let list_h = ui.available_height() - if picked.is_some() { 92.0 } else { 26.0 };
+        let closed = Self::framed_window(ctx, "m_win_shop", "Loja", screen, |ui| {
+            let list_h = ui.available_height() - if picked.is_some() { 116.0 } else { 26.0 };
             egui::ScrollArea::vertical().id_salt("shop_list").max_height(list_h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
                 if offers.is_empty() {
                     ui.label(egui::RichText::new("Carregando a lista…").color(Color32::from_gray(160)));
@@ -516,7 +518,7 @@ impl MobileHud {
                     let Some(product) = offer.products.iter().flatten().next() else { continue };
                     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
                     let on = picked.is_some_and(|p| p.entry_id == offer.entry_id);
-                    let p = ui.painter();
+                    let p = ui.painter().with_clip_rect(rect);
                     p.rect(rect, CornerRadius::same(4), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
                     let icon = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(36.0, 36.0));
                     p.rect_filled(icon, CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
@@ -553,23 +555,24 @@ impl MobileHud {
                 ui.label(egui::RichText::new(short(&name, 50)).size(13.0).color(GOLD).strong());
                 ui.label(egui::RichText::new(short(&format!("Custa: {}", cost.join(", ")), 90)).size(10.5).color(Color32::from_gray(190)));
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
                     if offer.stackable != 0 {
                         for (label, delta) in [("−10", -10), ("−", -1)] {
-                            if text_button(ui, label, vec2(40.0, 32.0), false, PANEL) {
+                            if text_button(ui, label, vec2(33.0, 32.0), false, PANEL) {
                                 amount = (amount + delta).max(1);
                             }
                         }
-                        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 32.0), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(vec2(48.0, 32.0), Sense::hover());
                         ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
                         ui.painter().text(rect.center(), Align2::CENTER_CENTER, amount.to_string(), FontId::proportional(14.0), Color32::WHITE);
                         for (label, delta) in [("+", 1), ("+10", 10)] {
-                            if text_button(ui, label, vec2(40.0, 32.0), false, PANEL) {
+                            if text_button(ui, label, vec2(33.0, 32.0), false, PANEL) {
                                 amount = (amount + delta).min(99_999);
                             }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if text_button(ui, "Trocar", vec2(90.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
+                        if text_button(ui, "Trocar", vec2(72.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
                             buy = true;
                         }
                     });
@@ -622,7 +625,7 @@ impl MobileHud {
                     let on = picked.is_some_and(|p| p.0 == *id);
                     let p = ui.painter();
                     p.rect(rect, CornerRadius::same(3), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
-                    p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, short(name, 40), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
+                    p.with_clip_rect(Rect::from_min_max(rect.min, rect.max - vec2(if here.is_some() && tab == 0 { 158.0 } else { 108.0 }, 0.0))).text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, short(name, 40), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
                     let cost = format!("{} adena", group_digits(*price));
                     p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, cost, FontId::proportional(11.5), if *price > adena { Color32::from_rgb(220, 90, 80) } else { GOLD });
                     if here.is_some() && tab == 0 {
@@ -685,9 +688,9 @@ impl MobileHud {
                         icon_picker = !icon_picker;
                     }
                     ui.label(egui::RichText::new("Nome").size(12.0).color(GOLD));
-                    ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(150.0).char_limit(12).font(FontId::proportional(14.0)));
+                    ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width((ui.available_width() - 145.0).clamp(48.0, 150.0)).char_limit(12).font(FontId::proportional(14.0)));
                     ui.label(egui::RichText::new("Sigla").size(12.0).color(GOLD));
-                    ui.add(egui::TextEdit::singleline(&mut draft.acronym).desired_width(60.0).char_limit(4).font(FontId::proportional(14.0)));
+                    ui.add(egui::TextEdit::singleline(&mut draft.acronym).desired_width(42.0).char_limit(4).font(FontId::proportional(14.0)));
                 });
                 if icon_picker {
                     egui::ScrollArea::horizontal().id_salt("macro_icon_pick").show(ui, |ui| {
@@ -746,17 +749,18 @@ impl MobileHud {
                     });
                 }
                 ui.horizontal(|ui| {
-                    if text_button(ui, "+ Texto", vec2(80.0, 32.0), false, PANEL) && draft.commands.len() < 12 {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if text_button(ui, "+ Texto", vec2(60.0, 32.0), false, PANEL) && draft.commands.len() < 12 {
                         draft.commands.push(l2_net::game::packets::MacroCommand { index: 0, kind: 3, skill_id: 0, shortcut_id: 0, command: String::new() });
                     }
-                    if text_button(ui, "+ Skill", vec2(80.0, 32.0), picker, PANEL) {
+                    if text_button(ui, "+ Skill", vec2(60.0, 32.0), picker, PANEL) {
                         picker = !picker;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if text_button(ui, "Salvar", vec2(80.0, 32.0), false, Color32::from_rgb(40, 90, 55)) {
+                        if text_button(ui, "Salvar", vec2(60.0, 32.0), false, Color32::from_rgb(40, 90, 55)) {
                             save = Some(draft.clone());
                         }
-                        if text_button(ui, "Cancelar", vec2(84.0, 32.0), false, PANEL) {
+                        if text_button(ui, "Cancelar", vec2(68.0, 32.0), false, PANEL) {
                             closed_editor = true;
                         }
                     });
@@ -792,12 +796,14 @@ impl MobileHud {
             });
             ui.add(egui::Separator::default().spacing(4.0));
             ui.horizontal(|ui| {
-                if text_button(ui, "Novo", vec2(70.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let button_w = ((ui.available_width() - 12.0) / 5.0).min(70.0);
+                if text_button(ui, "Novo", vec2(button_w, 34.0), false, Color32::from_rgb(40, 90, 55)) {
                     action = Some(0);
                 }
                 if picked.is_some() {
                     for (i, label) in ["Usar", "Atalho", "Editar", "Apagar"].iter().enumerate() {
-                        if text_button(ui, label, vec2(70.0, 34.0), false, if i == 3 { Color32::from_rgb(110, 34, 28) } else { PANEL }) {
+                        if text_button(ui, label, vec2(button_w, 34.0), false, if i == 3 { Color32::from_rgb(110, 34, 28) } else { PANEL }) {
                             action = Some(i + 1);
                         }
                     }
@@ -964,7 +970,7 @@ impl MobileHud {
             _ => screen.height() - 16.0,
         };
         let map_side = map_height - 76.0;
-        let map_width = map_side + 170.0;
+        let map_width = match self.map_size { 0 => Self::status_size(screen).x * 0.94, 1 => Self::status_size(screen).x, _ => map_side + 170.0 };
         let mut size_step = 0i8;
         let mut find_party = false;
         let mut toggle_raids = false;
@@ -1030,7 +1036,7 @@ impl MobileHud {
                 let arrow = vec![mine + dir * 9.0, mine - dir * 6.0 + side * 6.0, mine - dir * 3.0, mine - dir * 6.0 - side * 6.0];
                 p.add(egui::Shape::convex_polygon(arrow, Color32::from_rgb(255, 235, 120), Stroke::new(1.5, Color32::BLACK)));
                 ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
-                ui.vertical(|ui| {
+                egui::ScrollArea::vertical().id_salt("map_controls").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if text_button(ui, "Menor", vec2(62.0, 32.0), false, PANEL) {
                             size_step = -1;
@@ -1106,8 +1112,7 @@ impl MobileHud {
         ];
         let icons: Vec<Option<egui::TextureId>> = ENTRIES.iter().map(|e| self.icon(Some(e.1.to_string()))).collect();
         let mut chosen = None;
-        let height = 62.0 + ENTRIES.len() as f32 * 42.0;
-        let closed = Self::framed_window_sized(ctx, "m_win_system", "Menu do sistema", screen, 250.0, height, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_system", "Menu do sistema", screen, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for (i, (label, _)) in ENTRIES.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
@@ -1163,7 +1168,7 @@ impl MobileHud {
         let system_box = !self.layout.hide_system_box;
         let graphics = format!("Gráficos: {}", super::graphics_label(self.layout.graphics));
         let speed = format!("Câmera: {:.0}%", self.camera_sensitivity() * 100.0);
-        let closed = Self::framed_window_sized(ctx, "m_win_options", "Opções", screen, 470.0, 210.0, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_options", "Opções", screen, |ui| {
             let entries = [
                 ("Editar HUD", "mover e redimensionar cada parte".to_string()),
                 (if locked { "Tela cheia: travada" } else { "Tela cheia: solta" }, "barras do celular".to_string()),
@@ -1171,11 +1176,11 @@ impl MobileHud {
                 (graphics.as_str(), "toque: baixa · média · alta".to_string()),
                 (speed.as_str(), "toque: giro ao arrastar o dedo".to_string()),
             ];
-            // Two columns, so the window stays short beside the skill wheel.
-            let column = (ui.available_width() - 6.0) / 2.0;
-            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), entries.len().div_ceil(2) as f32 * 46.0), Sense::hover());
+            // One entry per row keeps the descriptions legible at Status width.
+            let column = ui.available_width();
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), entries.len() as f32 * 46.0), Sense::hover());
             for (i, (label, line)) in entries.iter().enumerate() {
-                let rect = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (column + 6.0), (i / 2) as f32 * 46.0), vec2(column, 42.0));
+                let rect = Rect::from_min_size(area.min + vec2(0.0, i as f32 * 46.0), vec2(column, 42.0));
                 let response = ui.interact(rect, egui::Id::new(("m_options", i)), Sense::click());
                 let p = ui.painter();
                 let down = response.is_pointer_button_down_on();
@@ -1223,7 +1228,7 @@ impl MobileHud {
     pub(super) fn petition_window(&mut self, ctx: &egui::Context, screen: Rect) {
         let mut send = false;
         let mut text = std::mem::take(&mut self.petition_text);
-        let closed = Self::framed_window_sized(ctx, "m_win_petition", "Petição", screen, 380.0, 220.0, |ui| {
+        let closed = Self::framed_window(ctx, "m_win_petition", "Petição", screen, |ui| {
             ui.label(egui::RichText::new("Escreva o que aconteceu; um GM recebe e responde no chat.").size(11.5).color(Color32::from_gray(180)));
             ui.add(egui::TextEdit::multiline(&mut text).desired_rows(4).desired_width(f32::INFINITY).char_limit(255).font(FontId::proportional(14.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

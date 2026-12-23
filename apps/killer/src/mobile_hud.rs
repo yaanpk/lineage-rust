@@ -860,25 +860,22 @@ impl MobileHud {
         });
     }
 
-    /// A centred window with the gold frame and a big close button; returns true when closed.
-    fn framed_window(ctx: &egui::Context, id: &str, title: &str, screen: Rect, add: impl FnOnce(&mut egui::Ui)) -> bool {
-        Self::framed_window_wide(ctx, id, title, screen, (screen.width() * 0.52).clamp(280.0, 520.0), add)
+    fn status_size(screen: Rect) -> Vec2 {
+        vec2((screen.width() * 0.40).clamp(300.0, 380.0), screen.height() * 0.76)
     }
 
-    fn framed_window_wide(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
-        // No window needs the whole height: three quarters, so it sits clear of the screen's
-        // edges where touches land badly.
-        Self::framed_window_sized(ctx, id, title, screen, width, screen.height() * 0.76, add)
+    fn framed_window(ctx: &egui::Context, id: &str, title: &str, screen: Rect, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        let size = Self::status_size(screen);
+        Self::framed_window_sized(ctx, id, title, screen, size.x, size.y, add)
     }
 
     fn framed_window_sized(ctx: &egui::Context, id: &str, title: &str, screen: Rect, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
         // Status, skills, actions, clan and quests share one window with the PC client's tab
         // row, so the window stays put while the tab changes.
-        let hub: Option<usize> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub")));
+        let hub: Option<usize> = if matches!(id, "m_html" | "m_win_tinfo") { None } else { ctx.data(|d| d.get_temp(egui::Id::new("m_hub"))) };
         let hub_icons: Vec<Option<egui::TextureId>> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub_icons"))).unwrap_or_default();
         let id = if hub.is_some() { "m_win_hub" } else { id };
-        // The tabbed window holds little per tab: narrow, like the PC's.
-        let width = if hub.is_some() { (screen.width() * 0.40).clamp(300.0, 380.0) } else { width }.min(screen.width() - 8.0);
+        let width = width.min(screen.width() - 8.0);
         let height = height.min(screen.height() - 24.0).max(160.0);
         let mut close = false;
         let mut dragged = Vec2::ZERO;
@@ -934,7 +931,11 @@ impl MobileHud {
                         });
                         ui.add_space(4.0);
                     }
-                    add(ui);
+                    if matches!(id, "m_win_menu" | "m_win_system" | "m_win_options" | "m_win_petition") {
+                        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, add);
+                    } else {
+                        add(ui);
+                    }
                 });
                 window_trim(ui.painter(), response.response.rect);
             });
@@ -1019,50 +1020,17 @@ impl MobileHud {
         };
         let sysstring = |id: u32| view.tables.and_then(|t| t.sysstring.get(&id).cloned());
         let nodes = self.dialog.nodes(&html.html, &sysstring).to_vec();
-        // Keep the dialogue readable even when the side HUD leaves little room.
-        let width = (screen.width() * 0.50).clamp(360.0, 540.0).min((screen.width() - 36.0).max(1.0));
-        let max_height = (screen.height() * 0.82).min(620.0);
-        let left = screen.center().x - (width + 20.0) * 0.5;
-        let top = screen.center().y - max_height * 0.5;
-        let frame = egui::Frame::new()
-            .fill(Color32::from_rgba_premultiplied(13, 20, 30, 241))
-            .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(8));
-        let mut close = false;
         let mut clicked = None;
-        let html_pos = window_pos(ctx, "m_html", pos2(left, top), vec2(width + 20.0, max_height), screen);
-        let mut dragged = Vec2::ZERO;
-        egui::Area::new(egui::Id::new("m_html"))
-            .fixed_pos(html_pos)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let dialog_frame = frame.show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        let (bar, handle) = ui.allocate_exact_size(vec2((ui.available_width() - 52.0).max(1.0), 40.0), Sense::drag());
-                        window_caption(ui, bar, &title);
-                        dragged = handle.drag_delta();
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if glyph_button(ui, Glyph::Close, vec2(42.0, 40.0)) {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.add(egui::Separator::default().spacing(4.0));
-                    egui::ScrollArea::vertical().max_height((max_height - 84.0).max(1.0)).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.set_min_height((max_height - 84.0).clamp(0.0, 156.0));
-                        clicked = crate::npc_html::show(ui, &nodes, &mut self.dialog.fields);
-                    });
-                });
-                window_trim(ui.painter(), dialog_frame.response.rect);
+        let close = Self::framed_window(ctx, "m_html", &title, screen, |ui| {
+            egui::ScrollArea::vertical().id_salt(("npc", html.npc_object_id)).auto_shrink([false, false]).show(ui, |ui| {
+                clicked = crate::npc_html::show(ui, &nodes, &mut self.dialog.fields);
             });
+        });
         if let Some(action) = clicked
             && let Some(command) = crate::npc_html::action(&action, &self.dialog.fields)
         {
             self.pending.push(HudOut::Net(command));
         }
-        move_window(ctx, "m_html", dragged);
         if close {
             self.pending.push(HudOut::CloseHtml);
         }
@@ -2018,7 +1986,7 @@ impl MobileHud {
             })
             .collect();
         let icons: Vec<Option<egui::TextureId>> = entries.iter().map(|(icon, _, _)| self.icon(icon.clone())).collect();
-        let closed = Self::framed_window_sized(ctx, "m_win_tinfo", "Informações do alvo", screen, 420.0, (screen.height() * 0.7).min(420.0), |ui| {
+        let closed = Self::framed_window(ctx, "m_win_tinfo", "Informações do alvo", screen, |ui| {
             ui.label(egui::RichText::new(&name).size(16.0).color(GOLD));
             let mut line = Vec::new();
             if let Some(level) = level {
