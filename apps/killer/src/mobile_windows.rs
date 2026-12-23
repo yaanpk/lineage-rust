@@ -29,8 +29,9 @@ pub(super) fn game_tabs(ui: &mut egui::Ui, id: &str, selected: &mut usize, label
         let response = ui.interact(rect, egui::Id::new((id, "tab", i)), Sense::click());
         let on = *selected == i;
         let p = ui.painter();
-        let fill = if on { Color32::from_rgb(82, 64, 34) } else if response.is_pointer_button_down_on() { Color32::from_rgb(50, 42, 30) } else { Color32::from_rgb(28, 24, 19) };
-        p.rect(rect, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, fill, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
+        let fill = if on { Color32::from_rgb(46, 65, 82) } else if response.is_pointer_button_down_on() { Color32::from_rgb(29, 39, 52) } else { Color32::from_rgb(19, 28, 40) };
+        p.rect(rect, CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, fill, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
+        if on { p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(2.0, GOLD)); }
         p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.5), if on { GOLD } else { Color32::from_gray(175) });
         if response.clicked() && !on {
             *selected = i;

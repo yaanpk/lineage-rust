@@ -107,8 +107,9 @@ fn field(ui: &mut Ui, value: &mut String, hint: &str, password: bool, width: f32
         .background_color(FIELD_FILL)
         .margin(Margin::symmetric(8, 5));
     ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, FIELD_STROKE);
-    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, GOLD_DIM);
-    ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.0, GOLD);
+    // A stationary touch can hover another field when the keyboard lifts the panel.
+    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, FIELD_STROKE);
+    ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.0, FIELD_STROKE);
     ui.visuals_mut().selection.stroke = Stroke::new(1.0, GOLD);
     ui.add(edit)
 }
@@ -193,6 +194,16 @@ pub fn login(ctx: &Context, form: &mut LoginForm) -> Option<LoginAction> {
                 ui.end_row();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| small_caps(ui, "Password", CAPS_SIZE, GOLD));
                 let password = field(ui, &mut form.password, "Password", true, 240.0);
+                // Resolve focus after both edits have handled this frame, in their own layer.
+                let focused = ctx.memory(|m| m.focused());
+                for edit in [&account, &password] {
+                    let stroke = if focused == Some(edit.id) {
+                        Stroke::new(1.5, GOLD)
+                    } else {
+                        Stroke::new(1.0, FIELD_STROKE)
+                    };
+                    ui.painter().rect_stroke(edit.rect, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+                }
                 submitted |= password.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.end_row();
             });

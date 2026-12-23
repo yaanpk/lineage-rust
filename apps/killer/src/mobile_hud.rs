@@ -895,14 +895,14 @@ impl MobileHud {
             .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                let frame = egui::Frame::new().fill(Color32::from_rgba_premultiplied(16, 13, 10, 240)).inner_margin(egui::Margin::same(10));
+                let frame = egui::Frame::new().fill(Color32::from_rgba_premultiplied(13, 20, 30, 241)).inner_margin(egui::Margin::same(10));
                 let response = frame.show(ui, |ui| {
                     ui.set_width(width - 20.0);
                     ui.set_height(height - 20.0);
                     ui.horizontal(|ui| {
                         // The title bar is the handle: drag it to move the window.
                         let (bar, handle) = ui.allocate_exact_size(vec2(ui.available_width() - 46.0, 34.0), Sense::drag());
-                        ui.painter().text(bar.left_center(), Align2::LEFT_CENTER, title, FontId::proportional(16.0), GOLD);
+                        window_caption(ui, bar, title);
                         dragged = handle.drag_delta();
                         if glyph_button(ui, Glyph::Close, vec2(40.0, 34.0)) {
                             close = true;
@@ -936,7 +936,7 @@ impl MobileHud {
                     }
                     add(ui);
                 });
-                gold_outline(ui.painter(), response.response.rect);
+                window_trim(ui.painter(), response.response.rect);
             });
         move_window(ctx, id, dragged);
         close
@@ -1025,7 +1025,7 @@ impl MobileHud {
         let left = screen.center().x - (width + 20.0) * 0.5;
         let top = screen.center().y - max_height * 0.5;
         let frame = egui::Frame::new()
-            .fill(Color32::from_rgba_premultiplied(18, 14, 10, 236))
+            .fill(Color32::from_rgba_premultiplied(13, 20, 30, 241))
             .stroke(Stroke::new(1.5, Color32::from_rgb(150, 125, 80)))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::same(8));
@@ -1037,11 +1037,11 @@ impl MobileHud {
             .fixed_pos(html_pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                frame.show(ui, |ui| {
+                let dialog_frame = frame.show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         let (bar, handle) = ui.allocate_exact_size(vec2((ui.available_width() - 52.0).max(1.0), 40.0), Sense::drag());
-                        ui.painter().with_clip_rect(bar).text(bar.left_center(), Align2::LEFT_CENTER, &title, FontId::proportional(17.0), GOLD);
+                        window_caption(ui, bar, &title);
                         dragged = handle.drag_delta();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if glyph_button(ui, Glyph::Close, vec2(42.0, 40.0)) {
@@ -1055,6 +1055,7 @@ impl MobileHud {
                         clicked = crate::npc_html::show(ui, &nodes, &mut self.dialog.fields);
                     });
                 });
+                window_trim(ui.painter(), dialog_frame.response.rect);
             });
         if let Some(action) = clicked
             && let Some(command) = crate::npc_html::action(&action, &self.dialog.fields)
@@ -1800,6 +1801,46 @@ fn draw_glyph(p: &egui::Painter, glyph: Glyph, c: Pos2, r: f32, color: Color32) 
 fn gold_frame(p: &egui::Painter, rect: Rect) {
     p.rect_filled(rect, CornerRadius::same(4), Color32::from_rgba_premultiplied(14, 12, 10, 215));
     gold_outline(p, rect);
+}
+
+// Shared window trim. Keep touch targets larger than the decorative elements.
+fn window_trim(p: &egui::Painter, rect: Rect) {
+    for (inset, color) in [
+        (0.0, Color32::from_rgb(6, 9, 14)),
+        (1.0, Color32::from_rgb(152, 137, 104)),
+        (2.0, Color32::from_rgb(65, 67, 67)),
+        (4.0, Color32::from_rgb(77, 87, 98)),
+        (5.0, Color32::from_rgb(7, 13, 20)),
+    ] {
+        p.rect_stroke(rect.shrink(inset), CornerRadius::same(2), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    }
+    for c in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()] {
+        let point = c + vec2((rect.center().x - c.x).signum(), (rect.center().y - c.y).signum()) * 3.5;
+        p.circle_filled(point, 2.5, Color32::from_rgb(66, 55, 38));
+        p.circle_filled(point, 1.5, GOLD);
+    }
+}
+
+fn window_caption(ui: &egui::Ui, bar: Rect, title: &str) {
+    let p = ui.painter();
+    let strip = Rect::from_min_max(bar.min, pos2(ui.max_rect().right(), bar.bottom()));
+    let mut mesh = egui::Mesh::default();
+    for (at, color) in [(0.0, Color32::from_rgb(48, 66, 83)), (0.48, Color32::from_rgb(30, 45, 61)), (1.0, Color32::from_rgb(13, 23, 35))] {
+        let y = strip.top() + strip.height() * at;
+        for x in [strip.left(), strip.right()] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv: egui::epaint::WHITE_UV, color });
+        }
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+    p.add(mesh);
+    p.line_segment([strip.left_top(), strip.right_top()], Stroke::new(1.0, Color32::from_rgb(103, 119, 133)));
+    p.line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, EDGE));
+    let font = FontId::proportional(16.0);
+    let w = p.layout_no_wrap(title.to_owned(), font.clone(), GOLD).size().x;
+    let center = pos2(strip.center().x.min(bar.right() - w * 0.5).max(bar.left() + w * 0.5), bar.center().y);
+    let p = p.with_clip_rect(bar);
+    p.text(center + vec2(1.0, 1.0), Align2::CENTER_CENTER, title, font.clone(), Color32::BLACK);
+    p.text(center, Align2::CENTER_CENTER, title, font, Color32::from_rgb(239, 224, 189));
 }
 
 fn gold_outline(p: &egui::Painter, rect: Rect) {
