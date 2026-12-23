@@ -417,6 +417,7 @@ impl Session {
             cw::OP_ABNORMAL_STATUS_UPDATE => world(cw::read_abnormal_status_update(body).map(WorldEvent::MagicEffectIcons)),
             cw::OP_SHORT_CUT_INIT => world(cw::read_short_cut_init(body).map(WorldEvent::ShortCutInit)),
             cw::OP_SHORT_CUT_REGISTER => world(cw::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
+            hw::OP_SHORT_CUT_DELETE => world(c4::read_short_cut_delete(body).map(WorldEvent::ShortCutDelete)),
             cw::OP_MY_TARGET_SELECTED => world(cw::read_my_target_selected(body).map(WorldEvent::MyTargetSelected)),
             hw::OP_NPC_HTML_MESSAGE => world(c4::read_npc_html_message(body).map(WorldEvent::NpcHtmlMessage)),
             cw::OP_ACQUIRE_SKILL_LIST => world(cw::read_acquire_skill_list(body).map(WorldEvent::AcquireSkillList)),
@@ -1109,6 +1110,22 @@ mod tests {
         let (event, _, _) = s.on_body(&[OP_RESTART_RESPONSE, 1, 0, 0, 0]);
         assert!(matches!(event, Some(SessionEvent::Malformed { opcode: OP_RESTART_RESPONSE, .. })));
         assert_eq!(s.state(), SessionState::AwaitingCharacters);
+    }
+
+    #[test]
+    fn classic_shortcut_delete_preserves_the_absolute_slot() {
+        let auth = Authorization {
+            login_key: [1, 2],
+            play_key: [3, 4],
+            server: GameServer { id: 1, ip: [127, 0, 0, 1], port: 7777, players: 0, max_players: 0, online: true, extra: Default::default() },
+        };
+        let mut s = Session::new("conta".into(), auth);
+        for slot in [0, 13, 23] {
+            let (event, _, _) = s.on_world_classic(0x46, &ds(0x46, &[slot]));
+            assert!(matches!(event, Some(SessionEvent::World(WorldEvent::ShortCutDelete(d))) if d.slot == slot));
+        }
+        let (event, _, _) = s.on_world_classic(0x46, &[0x46]);
+        assert!(matches!(event, Some(SessionEvent::Malformed { .. })));
     }
 
     fn ds(op: u8, values: &[i32]) -> Vec<u8> {

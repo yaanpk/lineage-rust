@@ -566,9 +566,9 @@ impl MobileHud {
     fn skill_wheel(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let center = wheel_center(screen);
         let shortcuts = page_shortcuts(view.world, self.page);
-        let fallback: Vec<Shortcut> = if view.world.shortcuts.is_empty() { auto_shortcuts(view.world) } else { Vec::new() };
+        // An empty shortcut list is valid after removing the last slot.
         for (index, slot_center) in wheel_slots(center).into_iter().enumerate() {
-            let content = shortcuts.get(&(index as i32)).copied().or_else(|| fallback.get(index).copied());
+            let content = shortcuts.get(&(index as i32)).copied();
             let rect = Rect::from_center_size(slot_center, vec2(SLOT_R * 2.0, SLOT_R * 2.0));
             let alpha_skills = self.layout.place(Elem::Slot(index as u8)).alpha;
             egui::Area::new(egui::Id::new(("m_slot", index))).fixed_pos(rect.min).order(egui::Order::Middle).show(ctx, |ui| {
@@ -617,7 +617,7 @@ impl MobileHud {
                             }
                         }
                         // Holding a slot asks what to do with it: swap it for another or empty it.
-                        if (response.long_touched() || response.secondary_clicked()) && shortcuts.contains_key(&(index as i32)) {
+                        if response.long_touched() || response.secondary_clicked() {
                             self.slot_menu = Some((index as i32, c));
                         }
                     }
@@ -1501,18 +1501,6 @@ fn page_shortcuts(world: &World, page: i32) -> std::collections::HashMap<i32, Sh
         .iter()
         .filter(|s| s.slot / SHORTCUT_SLOTS_PER_PAGE == page && s.slot % SHORTCUT_SLOTS_PER_PAGE < SKILL_SLOTS as i32)
         .map(|s| (s.slot % SHORTCUT_SLOTS_PER_PAGE, *s))
-        .collect()
-}
-
-/// Until the server sends shortcuts, the grid offers the active skills.
-fn auto_shortcuts(world: &World) -> Vec<Shortcut> {
-    world
-        .skills
-        .iter()
-        .filter(|s| !s.passive)
-        .take(SKILL_SLOTS)
-        .enumerate()
-        .map(|(i, s)| Shortcut { slot: i as i32, kind: ShortcutKind::Skill { skill_id: s.id, level: s.level }, character_type: 1 })
         .collect()
 }
 
