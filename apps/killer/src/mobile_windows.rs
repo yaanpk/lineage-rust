@@ -958,124 +958,191 @@ impl MobileHud {
     pub(super) fn map_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         // Closest: a town's streets; farthest: the whole continent in the window, as the PC's.
         const MIN_RANGE: f32 = 3_000.0;
+        const REGION: f32 = 32_768.0;
         let max_range = super::world_map_extent().max_elem() / 2.0;
         let mut zoom = 1.0f32;
         let mut recenter = false;
         let range = self.map_range.clamp(MIN_RANGE, max_range);
-        // As wide as the square map plus the buttons beside it, no wider; maximized, the whole
-        // screen.
-        let map_height = match self.map_size {
-            0 => screen.height() * 0.56,
-            1 => screen.height() * 0.76,
-            _ => screen.height() - 16.0,
+        // The PC's map window, wide as a phone is: three sizes, the largest the whole screen.
+        let (map_width, map_height) = match self.map_size {
+            0 => (screen.width() * 0.62, screen.height() * 0.72),
+            1 => (screen.width() * 0.82, screen.height() * 0.88),
+            _ => (screen.width() - 16.0, screen.height() - 16.0),
         };
-        let map_side = map_height - 76.0;
-        let map_width = match self.map_size { 0 => Self::status_size(screen).x * 0.94, 1 => Self::status_size(screen).x, _ => map_side + 170.0 };
         let mut size_step = 0i8;
         let mut find_party = false;
+        let mut find_target = false;
         let mut toggle_raids = false;
         let closed = Self::framed_window_sized(ctx, "m_win_map", "Mapa", screen, map_width, map_height, |ui| {
             let Some(me) = view.world.me.as_ref() else { return };
-            let side = (ui.available_height() - 8.0).min(ui.available_width() - 150.0).max(120.0);
-            ui.horizontal(|ui| {
-                let (field, response) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
-                let scale = side / 2.0 / range;
-                // Dragging moves the map; two fingers zoom it.
-                if response.dragged() {
-                    self.map_pan -= response.drag_delta() / scale;
+            let me_xy = vec2(me.position.x, me.position.y);
+            let region_of = |x: f32, y: f32| ((x / REGION).floor() as i32 + 20, (y / REGION).floor() as i32 + 18);
+            // The top line: where you are, or where the finger is, and the raid boss switch.
+            let top = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover()).0;
+            let bar_h = 34.0;
+            let field_size = vec2(ui.available_width(), (ui.available_height() - bar_h - 6.0).max(80.0));
+            let (field, response) = ui.allocate_exact_size(field_size, Sense::click_and_drag());
+            let scale = field.height() / 2.0 / range;
+            // Dragging moves the map; two fingers zoom it; a double tap brings you back.
+            if response.dragged() {
+                self.map_pan -= response.drag_delta() / scale;
+            }
+            if response.hovered() {
+                let pinch = ui.input(|i| i.zoom_delta());
+                if pinch != 1.0 {
+                    zoom = 1.0 / pinch;
                 }
-                if response.hovered() {
-                    let pinch = ui.input(|i| i.zoom_delta());
-                    if pinch != 1.0 {
-                        zoom = 1.0 / pinch;
-                    }
+            }
+            if response.double_clicked() {
+                recenter = true;
+            }
+            let (origin, extent) = (super::world_map_origin(), super::world_map_extent());
+            let middle = (me_xy + self.map_pan).clamp(origin, origin + extent);
+            self.map_pan = middle - me_xy;
+            let center = field.center();
+            let at = |x: f32, y: f32| center + (vec2(x, y) - middle) * scale;
+            let world_at = |pos: Pos2| middle + (pos - center) / scale;
+            let p = ui.painter().with_clip_rect(field);
+            p.rect_filled(field, CornerRadius::same(3), Color32::from_rgb(16, 26, 22));
+            self.paint_world_map(&p, field, middle, scale);
+            // The PC's grid, one square per region, numbered along the top and the left.
+            let grid = Stroke::new(1.0, Color32::from_rgba_unmultiplied(40, 30, 10, 70));
+            let (left, top_world) = (world_at(field.left_top()), world_at(field.left_top()));
+            let (right, bottom) = (world_at(field.right_bottom()), world_at(field.right_bottom()));
+            let step = if REGION * scale < 26.0 { 2 } else { 1 };
+            let mut gx = (left.x / REGION).ceil() as i32;
+            while (gx as f32) * REGION <= right.x {
+                let x = at(gx as f32 * REGION, 0.0).x;
+                p.line_segment([pos2(x, field.top()), pos2(x, field.bottom())], grid);
+                if (gx + 20) % step == 0 {
+                    p.text(pos2(x + 2.0 + REGION * scale / 2.0, field.top() + 2.0), Align2::CENTER_TOP, (gx + 20).to_string(), FontId::proportional(9.0), Color32::from_rgba_unmultiplied(40, 25, 5, 200));
                 }
-                if response.double_clicked() {
-                    recenter = true;
+                gx += 1;
+            }
+            let mut gy = (top_world.y / REGION).ceil() as i32;
+            while (gy as f32) * REGION <= bottom.y {
+                let y = at(0.0, gy as f32 * REGION).y;
+                p.line_segment([pos2(field.left(), y), pos2(field.right(), y)], grid);
+                if (gy + 18) % step == 0 {
+                    p.text(pos2(field.left() + 3.0, y + REGION * scale / 2.0), Align2::LEFT_CENTER, (gy + 18).to_string(), FontId::proportional(9.0), Color32::from_rgba_unmultiplied(40, 25, 5, 200));
                 }
-                let (origin, extent) = (super::world_map_origin(), super::world_map_extent());
-                let me_xy = vec2(me.position.x, me.position.y);
-                let middle = (me_xy + self.map_pan).clamp(origin, origin + extent);
-                self.map_pan = middle - me_xy;
-                let p = ui.painter().with_clip_rect(field);
-                p.rect_filled(field, CornerRadius::same(4), Color32::from_rgb(16, 26, 22));
-                let center = field.center();
-                self.paint_world_map(&p, field, middle, scale);
-                let at = |x: f32, y: f32| center + (vec2(x, y) - middle) * scale;
-                // As the PC's map: no creatures, only you, your party and, when asked, the raid
-                // bosses.
-                if self.map_raids {
-                    let names = range < 60_000.0;
-                    for raid in view.tables.map(|t| t.raids.as_slice()).unwrap_or_default() {
-                        let spot = at(raid.position[0], raid.position[1]);
-                        if !field.contains(spot) {
-                            continue;
-                        }
-                        let diamond = vec![spot + vec2(0.0, -5.0), spot + vec2(5.0, 0.0), spot + vec2(0.0, 5.0), spot + vec2(-5.0, 0.0)];
-                        p.add(egui::Shape::convex_polygon(diamond, Color32::from_rgb(255, 140, 50), Stroke::new(1.0, Color32::BLACK)));
-                        if names {
-                            let name = view.tables.and_then(|t| t.npcname.get(&raid.npc_id)).map(|n| n.name.clone()).unwrap_or_default();
-                            p.text(spot + vec2(7.0, 0.0), Align2::LEFT_CENTER, format!("{name} ({})", raid.level), FontId::proportional(10.0), Color32::from_rgb(255, 190, 120));
-                        }
-                    }
-                }
-                for (object_id, position) in view.world.party.positions.iter() {
-                    if Some(*object_id) == view.world.me.as_ref().map(|me| me.object_id) {
+                gy += 1;
+            }
+            // As the PC's map: no creatures, only you, your party, the target when asked and,
+            // when switched on, the raid bosses.
+            if self.map_raids {
+                let names = range < 60_000.0;
+                for raid in view.tables.map(|t| t.raids.as_slice()).unwrap_or_default() {
+                    let spot = at(raid.position[0], raid.position[1]);
+                    if !field.contains(spot) {
                         continue;
                     }
-                    let spot = at(position[0] as f32, position[1] as f32);
-                    if field.contains(spot) {
-                        p.circle_filled(spot, 5.0, Color32::BLACK);
-                        p.circle_filled(spot, 3.8, Color32::from_rgb(90, 150, 255));
+                    let diamond = vec![spot + vec2(0.0, -5.0), spot + vec2(5.0, 0.0), spot + vec2(0.0, 5.0), spot + vec2(-5.0, 0.0)];
+                    p.add(egui::Shape::convex_polygon(diamond, Color32::from_rgb(255, 140, 50), Stroke::new(1.0, Color32::BLACK)));
+                    if names {
+                        let name = view.tables.and_then(|t| t.npcname.get(&raid.npc_id)).map(|n| n.name.clone()).unwrap_or_default();
+                        let label = format!("{name} ({})", raid.level);
+                        p.text(spot + vec2(8.0, 1.0), Align2::LEFT_CENTER, &label, FontId::proportional(10.0), Color32::BLACK);
+                        p.text(spot + vec2(7.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(10.0), Color32::from_rgb(255, 200, 130));
                     }
                 }
-                // You: a triangle pointing where you face.
-                let mine = at(me_xy.x, me_xy.y);
-                let angle = me.heading as f32 / 65536.0 * std::f32::consts::TAU;
-                let (dir, side) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
-                let arrow = vec![mine + dir * 9.0, mine - dir * 6.0 + side * 6.0, mine - dir * 3.0, mine - dir * 6.0 - side * 6.0];
-                p.add(egui::Shape::convex_polygon(arrow, Color32::from_rgb(255, 235, 120), Stroke::new(1.5, Color32::BLACK)));
-                ui.painter().rect_stroke(field, CornerRadius::same(4), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
-                egui::ScrollArea::vertical().id_salt("map_controls").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if text_button(ui, "Menor", vec2(62.0, 32.0), false, PANEL) {
-                            size_step = -1;
-                        }
-                        if text_button(ui, "Maior", vec2(62.0, 32.0), false, PANEL) {
-                            size_step = 1;
-                        }
-                    });
-                    // The PC's party locator: centres the map on the next party member.
-                    if text_button(ui, "Party", vec2(130.0, 32.0), false, PANEL) {
-                        find_party = true;
-                    }
-                    if text_button(ui, "Raid Boss", vec2(130.0, 32.0), self.map_raids, PANEL) {
-                        toggle_raids = true;
-                    }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(format!("{:.0}, {:.0}", me.position.x, me.position.y)).size(11.0).color(Color32::from_gray(170)));
-                    ui.horizontal(|ui| {
-                        if glyph_button(ui, Glyph::Plus, vec2(40.0, 34.0)) {
-                            zoom = 1.0 / 1.6;
-                        }
-                        if glyph_button(ui, Glyph::Minus, vec2(40.0, 34.0)) {
-                            zoom = 1.6;
-                        }
-                    });
-                    if text_button(ui, "Centralizar", vec2(88.0, 32.0), false, PANEL) {
-                        recenter = true;
-                    }
-                    ui.label(egui::RichText::new("arraste para mover").size(10.0).color(Color32::from_gray(150)));
-                    if let Some(note) = &self.map_note {
-                        ui.label(egui::RichText::new(note).size(11.0).color(Color32::from_rgb(255, 200, 120)));
-                    }
-                });
+            }
+            for (object_id, position) in view.world.party.positions.iter() {
+                if *object_id == me.object_id {
+                    continue;
+                }
+                let spot = at(position[0] as f32, position[1] as f32);
+                if field.contains(spot) {
+                    p.circle_filled(spot, 5.5, Color32::BLACK);
+                    p.circle_filled(spot, 4.2, Color32::from_rgb(90, 150, 255));
+                }
+            }
+            if self.map_target
+                && let Some(target) = view.world.target.and_then(|id| view.world.entity(id))
+            {
+                let spot = at(target.position.x, target.position.y);
+                p.circle_stroke(spot, 7.0, Stroke::new(2.5, Color32::BLACK));
+                p.circle_stroke(spot, 7.0, Stroke::new(1.5, Color32::from_rgb(255, 70, 60)));
+                p.line_segment([spot - vec2(10.0, 0.0), spot + vec2(10.0, 0.0)], Stroke::new(1.5, Color32::from_rgb(255, 70, 60)));
+                p.line_segment([spot - vec2(0.0, 10.0), spot + vec2(0.0, 10.0)], Stroke::new(1.5, Color32::from_rgb(255, 70, 60)));
+            }
+            // You: a triangle pointing where you face, with a soft halo so it is seen at once.
+            let mine = at(me_xy.x, me_xy.y);
+            let angle = me.heading as f32 / 65536.0 * std::f32::consts::TAU;
+            let (dir, side) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
+            p.circle_filled(mine, 13.0, Color32::from_rgba_unmultiplied(255, 240, 150, 50));
+            let arrow = vec![mine + dir * 10.0, mine - dir * 7.0 + side * 7.0, mine - dir * 3.0, mine - dir * 7.0 - side * 7.0];
+            p.add(egui::Shape::convex_polygon(arrow, Color32::from_rgb(255, 235, 120), Stroke::new(1.5, Color32::BLACK)));
+            ui.painter().rect_stroke(field, CornerRadius::same(3), Stroke::new(1.5, EDGE), egui::StrokeKind::Inside);
+            // Top line: the finger's spot while it rests on the map, else yours.
+            let finger = response.interact_pointer_pos().or(response.hover_pos()).filter(|_| response.is_pointer_button_down_on());
+            let (spot, who) = match finger {
+                Some(pos) => (world_at(pos), "Dedo"),
+                None => (me_xy, "Você"),
+            };
+            let (rx, ry) = region_of(spot.x, spot.y);
+            ui.painter().text(top.left_center(), Align2::LEFT_CENTER, format!("{who}: região {rx}_{ry}   {:.0}, {:.0}", spot.x, spot.y), FontId::proportional(12.0), Color32::from_gray(215));
+            let raid_rect = Rect::from_min_size(pos2(top.right() - 110.0, top.top()), vec2(110.0, top.height()));
+            let raid = ui.interact(raid_rect, egui::Id::new("m_map_raids"), Sense::click());
+            ui.painter().rect(raid_rect, CornerRadius::same(3), if self.map_raids { Color32::from_rgb(120, 70, 20) } else { PANEL }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+            ui.painter().text(raid_rect.center(), Align2::CENTER_CENTER, "Raid Boss", FontId::proportional(12.0), Color32::WHITE);
+            if raid.clicked() {
+                toggle_raids = true;
+            }
+            if let Some(note) = &self.map_note {
+                ui.painter().text(pos2(raid_rect.left() - 8.0, top.center().y), Align2::RIGHT_CENTER, note, FontId::proportional(11.0), Color32::from_rgb(255, 200, 120));
+            }
+            // The PC's buttons along the bottom.
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let w = ((ui.available_width() - 6.0 * 6.0) / 7.0).max(40.0);
+                if text_button(ui, "Minha posição", vec2(w, bar_h - 4.0), false, PANEL) {
+                    recenter = true;
+                }
+                if text_button(ui, "Party", vec2(w, bar_h - 4.0), false, PANEL) {
+                    find_party = true;
+                }
+                if text_button(ui, "Alvo", vec2(w, bar_h - 4.0), self.map_target, PANEL) {
+                    find_target = true;
+                }
+                if text_button(ui, "Aproximar", vec2(w, bar_h - 4.0), false, PANEL) {
+                    zoom = 1.0 / 1.6;
+                }
+                if text_button(ui, "Afastar", vec2(w, bar_h - 4.0), false, PANEL) {
+                    zoom = 1.6;
+                }
+                if text_button(ui, "Menor", vec2(w, bar_h - 4.0), false, PANEL) {
+                    size_step = -1;
+                }
+                if text_button(ui, "Maior", vec2(w, bar_h - 4.0), false, PANEL) {
+                    size_step = 1;
+                }
             });
         });
         self.map_range = (range * zoom).clamp(MIN_RANGE, max_range);
         self.map_size = (self.map_size as i8 + size_step).clamp(0, 2) as u8;
+        if toggle_raids {
+            self.map_raids = !self.map_raids;
+        }
+        if recenter {
+            self.map_pan = Vec2::ZERO;
+            self.map_note = None;
+        }
+        let me = view.world.me.as_ref();
+        if find_target {
+            match (view.world.target.and_then(|id| view.world.entity(id)), me) {
+                (Some(target), Some(me)) => {
+                    self.map_target = true;
+                    self.map_pan = vec2(target.position.x - me.position.x, target.position.y - me.position.y);
+                    self.map_note = None;
+                }
+                _ => {
+                    self.map_target = false;
+                    self.map_note = Some("Nenhum alvo selecionado.".into());
+                }
+            }
+        }
         if find_party {
-            let me = view.world.me.as_ref();
             let members: Vec<[i32; 3]> = view.world.party.positions.iter().filter(|(id, _)| Some(**id) != me.map(|m| m.object_id)).map(|(_, p)| *p).collect();
             match (members.is_empty(), me) {
                 (false, Some(me)) => {
@@ -1083,19 +1150,15 @@ impl MobileHud {
                     let p = members[self.party_pick];
                     self.map_pan = vec2(p[0] as f32 - me.position.x, p[1] as f32 - me.position.y);
                     self.map_range = self.map_range.min(20_000.0);
+                    self.map_note = None;
                 }
                 _ => self.map_note = Some("Você não está em uma party.".into()),
             }
         }
-        if toggle_raids {
-            self.map_raids = !self.map_raids;
-        }
-        if recenter {
-            self.map_pan = Vec2::ZERO;
-        }
         if closed {
             self.panel = Panel::None;
             self.map_note = None;
+            self.map_target = false;
         }
     }
 

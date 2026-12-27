@@ -1673,6 +1673,10 @@ impl App {
             match out {
                 crate::mobile_hud::HudOut::Net(command) => {
                     log::info!("HUD mobile: {command:?}");
+                    // Classic's server deletes a shortcut without saying so: the slot empties here.
+                    if let NetCommand::ShortcutDel { slot } = &command {
+                        self.world.shortcuts.retain(|s| s.slot != *slot);
+                    }
                     if command == NetCommand::TargetCancel {
                         // The server drops the target without saying so (TargetUnselected
                         // only goes out on airships), so the client clears it itself, as the

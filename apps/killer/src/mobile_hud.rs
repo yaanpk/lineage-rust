@@ -145,6 +145,8 @@ pub struct MobileHud {
     /// Which party member the map last centred on, and a short note under its buttons.
     party_pick: usize,
     map_note: Option<String>,
+    /// The big map marks the target ("Alvo").
+    map_target: bool,
     /// The big map shows where the raid bosses live.
     map_raids: bool,
     /// The wheel slot being held (its index on the page and where it is), with Trocar / Remover.
@@ -223,6 +225,7 @@ impl Default for MobileHud {
             map_size: 1,
             party_pick: 0,
             map_note: None,
+            map_target: false,
             map_raids: false,
             slot_menu: None,
             replace_slot: None,
@@ -2566,6 +2569,34 @@ pub fn next_target(world: &World) -> Option<i32> {
 #[cfg(test)]
 mod paint_tests {
     use super::*;
+
+    #[test]
+    fn a_tap_on_the_chat_line_opens_the_chat_on_a_one_point_per_pixel_phone() {
+        let ctx = egui::Context::default();
+        let world = World::default();
+        let mut hud = MobileHud::default();
+        let screen = vec2(2400.0, 1080.0);
+        let k = screen.y / HUD_HEIGHT;
+        // The input line, on the page, then on the real screen.
+        let line = pos2(4.0 + 40.0, HUD_HEIGHT - 4.0 - 7.0) * k;
+        let frames: Vec<Vec<egui::Event>> = vec![
+            vec![],
+            vec![],
+            vec![egui::Event::PointerMoved(line), egui::Event::PointerButton { pos: line, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+            vec![egui::Event::PointerButton { pos: line, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+            vec![],
+        ];
+        for events in frames {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let view = MobileView { world: &world, tables: None, chat: Vec::new(), client_root: std::path::Path::new("/nonexistent"), anchors: Vec::new() };
+                hud.paint(ui.ctx(), &view);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(hud.chat_open, "the chat line did not open the chat");
+        assert!(ctx.layer_id_at(line).is_some(), "the touch would go to the game");
+    }
 
     #[test]
     fn hud_draws_shapes_on_a_phone_sized_screen() {

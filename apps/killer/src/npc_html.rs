@@ -571,8 +571,6 @@ fn show_nodes(ui: &mut egui::Ui, nodes: &[Node], fields: &mut HashMap<String, St
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn an_empty_field_leaves_no_trailing_space() {
         let fields = HashMap::from([("qbox".to_string(), String::new())]);
