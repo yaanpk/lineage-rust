@@ -26,6 +26,7 @@ pub enum Elem {
     Slot(u8),
     Attack,
     Actions,
+    Bar,
     Chat,
 }
 
@@ -33,7 +34,7 @@ impl Elem {
     pub fn all() -> Vec<Elem> {
         let mut all = vec![Elem::Status, Elem::Buffs, Elem::Target, Elem::Radar, Elem::Menu];
         all.extend((0..crate::mobile_hud::WHEEL_SLOTS as u8).map(Elem::Slot));
-        all.extend([Elem::Attack, Elem::Actions, Elem::Chat]);
+        all.extend([Elem::Attack, Elem::Actions, Elem::Bar, Elem::Chat]);
         all
     }
 
@@ -51,6 +52,7 @@ impl Elem {
 
             Elem::Attack => "attack",
             Elem::Actions => "actions",
+            Elem::Bar => "bar",
             Elem::Chat => "chat",
         }
         .to_string()
@@ -69,7 +71,8 @@ impl Elem {
             Elem::Menu => "Botões do menu",
 
             Elem::Attack => "Botão Atacar",
-            Elem::Actions => "Barra de ações",
+            Elem::Actions => "Botões redondos",
+            Elem::Bar => "Barra rápida",
             Elem::Chat => "Chat",
         }
         .to_string()
@@ -85,8 +88,13 @@ impl Elem {
             Elem::Menu => vec![egui::Id::new("m_menu")],
             Elem::Slot(i) => vec![egui::Id::new(("m_slot", usize::from(i)))],
             Elem::Attack => vec![egui::Id::new("m_attack")],
-            Elem::Actions => vec![egui::Id::new("m_actions")],
-            Elem::Chat => vec![egui::Id::new("m_chat")],
+            Elem::Actions => {
+                let mut ids: Vec<egui::Id> = ["m_actions", "m_act_ctrl", "m_act_shift", "m_act_target", "m_act_pickup", "m_act_pvp", "m_act_lock"].into_iter().map(egui::Id::new).collect();
+                ids.extend((0..crate::mobile_hud::SHORTCUT_PAGES).map(|page| egui::Id::new(("m_page", page))));
+                ids
+            }
+            Elem::Bar => vec![egui::Id::new("m_bar")],
+            Elem::Chat => vec![egui::Id::new("m_chat"), egui::Id::new("m_sysmsg")],
         }
     }
 
@@ -98,7 +106,8 @@ impl Elem {
             Elem::Target => Align2::CENTER_TOP,
             Elem::Radar | Elem::Menu => Align2::RIGHT_TOP,
             Elem::Slot(_) | Elem::Attack => Align2::CENTER_CENTER,
-            Elem::Actions => Align2::CENTER_BOTTOM,
+            Elem::Actions => Align2::RIGHT_BOTTOM,
+            Elem::Bar => Align2::CENTER_BOTTOM,
             Elem::Chat => Align2::LEFT_BOTTOM,
         }
     }
@@ -156,8 +165,15 @@ impl Profile {
     }
 }
 
+/// The current default arrangement (2: the phone clients' compact HUD).
+pub const LAYOUT_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HudLayout {
+    /// Which default arrangement the saved moves were made against; moves made against an
+    /// older one are dropped, since its parts were elsewhere.
+    #[serde(default)]
+    pub version: u32,
     #[serde(default)]
     pub profiles: [Profile; 2],
     #[serde(default)]
@@ -186,6 +202,11 @@ impl HudLayout {
         let Ok(text) = std::fs::read_to_string(path) else { return HudLayout::default() };
         match serde_json::from_str::<HudLayout>(&text) {
             Ok(mut layout) => {
+                if layout.version < LAYOUT_VERSION {
+                    log::info!("layout do HUD feito para o arranjo antigo: posições voltam ao padrão");
+                    layout.profiles = Default::default();
+                    layout.version = LAYOUT_VERSION;
+                }
                 layout.active = layout.active.min(1);
                 for profile in &mut layout.profiles {
                     for place in profile.places.values_mut() {
@@ -202,7 +223,7 @@ impl HudLayout {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string_pretty(&HudLayout { version: LAYOUT_VERSION, ..self.clone() }).map_err(std::io::Error::other)?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)
