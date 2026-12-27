@@ -1140,6 +1140,9 @@ pub struct World {
     pub attack_intend: bool,
     pub walk_unanswered: bool,
     pub cast_over: Option<Instant>,
+    /// When each of my skills was last cast and its reuse in milliseconds, from MagicSkillUse:
+    /// the shortcut slots darken while it recharges.
+    pub my_reuse: rustc_hash::FxHashMap<i32, (Instant, u32)>,
     pub entities: rustc_hash::FxHashMap<i32, Entity>,
     pub spawn_sequence: u64,
     pub clock: Option<GameClock>,
@@ -2283,6 +2286,9 @@ impl World {
         let aim = (m.target_id != m.caster_id).then(|| self.find(m.target_id).map(|target| target.position)).flatten();
         if self.is_me(m.caster_id) {
             self.cast_over = Some(started + killer_platform::time::Duration::from_millis(m.hit_time.max(0) as u64));
+            if m.reuse_delay > 0 {
+                self.my_reuse.insert(m.skill_id, (started, m.reuse_delay as u32));
+            }
         }
         self.update(m.caster_id, |e| {
             if let Some(aim) = aim {

@@ -131,6 +131,8 @@ pub struct MobileHud {
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
+    /// How much the HUD page is scaled up to the real screen.
+    k: f32,
     /// The open tab of the shortcut picker.
     picker_tab: usize,
     /// PvP mode: acting on a player is a forced attack.
@@ -213,6 +215,7 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             auto_play: false,
+            k: 1.0,
             picker_tab: 0,
             pvp: false,
             map_range: 30_000.0,
@@ -309,25 +312,29 @@ impl MobileHud {
             self.layout = HudLayout::load(&path);
             self.layout_path = Some(path);
         }
+        // The HUD is laid out on a phone-sized page (393 points high) and drawn scaled up to
+        // the real screen, so it keeps its proportions whatever the phone's resolution.
+        self.k = (screen.height() / HUD_HEIGHT).clamp(1.0, 6.0);
+        let page = Rect::from_min_size(screen.min, screen.size() / self.k);
         self.apply_layout(ctx);
         self.name_tags(ctx, view);
         self.status_panel(ctx, view);
         self.buffs(ctx, view);
-        self.target_panel(ctx, view, screen);
-        self.radar(ctx, view, screen);
-        self.menu_buttons(ctx, view, screen);
-        self.skill_wheel(ctx, view, screen);
-        self.action_row(ctx, screen);
-        self.quick_bar(ctx, view, screen);
-        self.chat_box(ctx, view, screen);
-        self.system_messages(ctx, view, screen);
+        self.target_panel(ctx, view, page);
+        self.radar(ctx, view, page);
+        self.menu_buttons(ctx, view, page);
+        self.skill_wheel(ctx, view, page);
+        self.action_row(ctx, page);
+        self.quick_bar(ctx, view, page);
+        self.chat_box(ctx, view, page);
+        self.system_messages(ctx, view, page);
         self.record_bounds(ctx);
-        self.death_window(ctx, view, screen);
-        self.quit_confirmation(ctx, screen);
-        self.slot_menu_popup(ctx, screen);
+        self.death_window(ctx, view, page);
+        self.quit_confirmation(ctx, page);
+        self.slot_menu_popup(ctx, page);
         if self.editor.is_some() {
-            self.edit_overlay(ctx, screen);
-            self.editor_panel(ctx, screen);
+            self.edit_overlay(ctx, page);
+            self.editor_panel(ctx, page);
             return;
         }
         let shop = view.world.windows.multisell.as_ref().map(|s| (s.list_id, s.offers.len()));
@@ -611,6 +618,33 @@ impl MobileHud {
                     && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id).filter(|i| i.count > 1)
                 {
                     outlined_text(p, pos2(c.x, rect.bottom() - 1.0), Align2::CENTER_BOTTOM, &compact_count(item.count), 8.0);
+                }
+                // Recharging: a dark sweep over the icon and the seconds left, better than the
+                // PC's plain grey.
+                if let Some(ShortcutKind::Skill { skill_id, .. }) = content.map(|s| s.kind)
+                    && let Some((cast, reuse)) = view.world.my_reuse.get(&skill_id)
+                {
+                    let left = *reuse as f32 / 1000.0 - cast.elapsed().as_secs_f32();
+                    if left > 0.0 {
+                        let fraction = (left / (*reuse as f32 / 1000.0)).clamp(0.0, 1.0);
+                        let steps = (fraction * 40.0).ceil() as usize;
+                        let mut points = vec![c];
+                        for i in 0..=steps {
+                            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / 40.0 * std::f32::consts::TAU;
+                            points.push(c + vec2(a.cos(), a.sin()) * (SLOT_R - 1.0));
+                        }
+                        let mut mesh = egui::Mesh::default();
+                        for point in &points {
+                            mesh.colored_vertex(*point, Color32::from_black_alpha(160));
+                        }
+                        for i in 1..points.len() as u32 - 1 {
+                            mesh.add_triangle(0, i, i + 1);
+                        }
+                        p.add(mesh);
+                        let text = if left >= 10.0 { format!("{left:.0}") } else { format!("{left:.1}") };
+                        outlined_text(p, c, Align2::CENTER_CENTER, &text, 10.0);
+                        ui.ctx().request_repaint();
+                    }
                 }
                 // A macro shows its short name over its icon, as on the PC.
                 if let Some(ShortcutKind::Macro { id }) = content.map(|s| s.kind)
@@ -1132,11 +1166,23 @@ impl MobileHud {
 
     /// Moves and scales each part's egui layers to where the player put it.
     fn apply_layout(&self, ctx: &egui::Context) {
+        let zoom = egui::emath::TSTransform::from_scaling(self.k);
         for elem in Elem::all() {
             let transform = self.bounds.get(&elem).map_or(egui::emath::TSTransform::IDENTITY, |bounds| self.layout.place(elem).transform(elem, *bounds));
             for id in elem.area_ids() {
-                ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), transform);
+                ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), zoom * transform);
             }
+            ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("m_edit", elem.key().as_str()))), zoom);
+        }
+        // The HUD's own pop-ups are laid out on the same page.
+        for (order, id) in [
+            (egui::Order::Foreground, "m_chat_input"),
+            (egui::Order::Foreground, "m_death"),
+            (egui::Order::Tooltip, "m_slot_menu"),
+            (egui::Order::Tooltip, "m_quit"),
+            (egui::Order::Tooltip, "m_editor"),
+        ] {
+            ctx.set_transform_layer(egui::LayerId::new(order, egui::Id::new(id)), zoom);
         }
     }
 
@@ -1684,6 +1730,8 @@ fn icon_box(ui: &mut egui::Ui, icon: Option<egui::TextureId>, size: f32) {
     }
 }
 
+/// The height of the page the HUD is laid out on, in points.
+const HUD_HEIGHT: f32 = 393.0;
 const STATUS_W: f32 = 148.0;
 const STATUS_H: f32 = 73.0;
 /// The round minimap's radius.
@@ -2413,7 +2461,8 @@ impl MobileHud {
                 None => (entity.title.clone(), None),
             };
             let color = if selected { Color32::from_rgb(255, 220, 90) } else { name_color(entity) };
-            let font = FontId::proportional(if selected { 13.5 } else { 12.0 });
+            let grow = (self.k * 0.5).max(1.0);
+            let font = FontId::proportional(if selected { 13.5 } else { 12.0 } * grow);
             let mut at = anchor.head;
             let galley = painter.layout_no_wrap(name, font.clone(), color);
             let rect = Rect::from_center_size(at - vec2(0.0, galley.size().y / 2.0), galley.size());
@@ -2431,10 +2480,10 @@ impl MobileHud {
                 None
             };
             if let Some(mark) = mark {
-                for x in [rect.left() - 9.0, rect.right() + 9.0] {
+                for x in [rect.left() - 9.0 * grow, rect.right() + 9.0 * grow] {
                     let dot = pos2(x, rect.center().y);
-                    painter.circle_filled(dot, 4.8, Color32::BLACK);
-                    painter.circle_filled(dot, 3.5, mark);
+                    painter.circle_filled(dot, 4.8 * grow, Color32::BLACK);
+                    painter.circle_filled(dot, 3.5 * grow, mark);
                 }
             }
             at.y = rect.top();
@@ -2444,7 +2493,7 @@ impl MobileHud {
                     (None, EntityKind::Npc { .. }) => Color32::from_rgb(170, 220, 255),
                     _ => Color32::from_rgb(255, 230, 140),
                 };
-                let galley = painter.layout_no_wrap(title, FontId::proportional(11.0), title_color);
+                let galley = painter.layout_no_wrap(title, FontId::proportional(11.0 * grow), title_color);
                 let rect = Rect::from_center_size(at - vec2(0.0, galley.size().y / 2.0 + 1.0), galley.size());
                 for d in [vec2(1.0, 1.0), vec2(-1.0, -1.0)] {
                     painter.galley_with_override_text_color(rect.min + d, galley.clone(), Color32::BLACK);
@@ -2692,8 +2741,10 @@ mod preview {
     fn hud_preview() {
         let Ok(out) = std::env::var("HUD_PREVIEW") else { return };
         let ctx = egui::Context::default();
-        let ppp = 2.0;
-        let screen = vec2(873.0, 393.0);
+        // HUD_PREVIEW_PHONE=1: the phone as it really runs, 2400 x 1080 pixels at one point each.
+        let phone = std::env::var("HUD_PREVIEW_PHONE").is_ok();
+        let ppp = if phone { 1.0 } else { 2.0 };
+        let screen = if phone { vec2(2400.0, 1080.0) } else { vec2(873.0, 393.0) };
         let world = world();
         let tables = std::env::var("HUD_PREVIEW_CLIENT").ok().map(|root| {
             let mut client = killer_assets::client::Client::open(std::path::Path::new(&root)).unwrap();
