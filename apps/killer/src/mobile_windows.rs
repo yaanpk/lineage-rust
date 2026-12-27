@@ -598,6 +598,119 @@ impl MobileHud {
         }
     }
 
+    /// The NPC shop's buy side (`ExBuySellList`): the goods with their price, a cart that
+    /// adds up, and one Buy for all of it (the PC window makes you drag each item over).
+    pub(super) fn buy_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let Some(shop) = view.world.windows.buy.as_ref() else {
+            self.panel = Panel::None;
+            return;
+        };
+        let adena = i64::from(view.world.inventory.items.iter().find(|i| i.item_id == ADENA_ID).map_or(shop.money, |i| i.count));
+        let mut ids: Vec<i32> = shop.items.iter().map(|i| i.item.item_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let icons: std::collections::HashMap<i32, Option<egui::TextureId>> = ids.iter().map(|&id| (id, self.icon(item_icon_name(view.tables, id)))).collect();
+        let price_of = |id: i32| shop.items.iter().find(|i| i.item.item_id == id).map_or(0, |i| i64::from(i.price));
+        let total: i64 = self.buy_cart.iter().map(|&(id, n)| price_of(id) * i64::from(n)).sum();
+        let picked = self.shop_pick.and_then(|id| shop.items.iter().find(|i| i.item.item_id == id));
+        let mut amount = self.shop_amount.max(1);
+        let mut tapped = None;
+        let mut add = false;
+        let mut buy = false;
+        let mut clear = false;
+        let closed = Self::framed_window(ctx, "m_win_shop", "Loja", screen, |ui| {
+            let list_h = ui.available_height() - if picked.is_some() { 122.0 } else { 62.0 };
+            egui::ScrollArea::vertical().id_salt("buy_list").max_height(list_h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
+                if shop.items.is_empty() {
+                    ui.label(egui::RichText::new("Esta loja está vazia.").color(Color32::from_gray(160)));
+                }
+                for entry in &shop.items {
+                    let id = entry.item.item_id;
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                    let on = picked.is_some_and(|p| p.item.item_id == id);
+                    let p = ui.painter().with_clip_rect(rect);
+                    p.rect(rect, CornerRadius::same(4), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
+                    let icon = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(34.0, 34.0));
+                    p.rect_filled(icon, CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
+                    if let Some(Some(texture)) = icons.get(&id) {
+                        p.image(*texture, icon.shrink(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    p.text(pos2(icon.right() + 8.0, rect.top() + 6.0), Align2::LEFT_TOP, short(&item_name(view.tables, id), 44), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
+                    let price = i64::from(entry.price);
+                    p.text(pos2(icon.right() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, format!("{} adena", group_digits(price.min(i64::from(i32::MAX)) as i32)), FontId::proportional(11.0), if price > adena { Color32::from_rgb(220, 90, 80) } else { GOLD });
+                    if let Some(&(_, n)) = self.buy_cart.iter().find(|c| c.0 == id) {
+                        p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("no carrinho: {n}"), FontId::proportional(11.0), Color32::from_rgb(120, 210, 120));
+                    }
+                    if response.clicked() {
+                        tapped = Some(id);
+                    }
+                }
+            });
+            ui.add(egui::Separator::default().spacing(4.0));
+            if let Some(entry) = picked {
+                ui.label(egui::RichText::new(short(&item_name(view.tables, entry.item.item_id), 50)).size(13.0).color(GOLD).strong());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (label, delta) in [("−10", -10), ("−", -1)] {
+                        if text_button(ui, label, vec2(33.0, 32.0), false, PANEL) {
+                            amount = (amount + delta).max(1);
+                        }
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 32.0), Sense::hover());
+                    ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, amount.to_string(), FontId::proportional(14.0), Color32::WHITE);
+                    for (label, delta) in [("+", 1), ("+10", 10), ("+100", 100)] {
+                        if text_button(ui, label, vec2(if delta == 100 { 42.0 } else { 33.0 }, 32.0), false, PANEL) {
+                            amount = (amount + delta).min(99_999);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if text_button(ui, "Pôr no carrinho", vec2(110.0, 34.0), false, Color32::from_rgb(70, 60, 30)) {
+                            add = true;
+                        }
+                    });
+                });
+            }
+            ui.horizontal(|ui| {
+                let color = if total > adena { Color32::from_rgb(220, 90, 80) } else { Color32::from_rgb(240, 230, 210) };
+                ui.label(egui::RichText::new(format!("Total: {} adena   (você tem {})", group_digits(total.min(i64::from(i32::MAX)) as i32), group_digits(adena.min(i64::from(i32::MAX)) as i32))).size(12.0).color(color));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if text_button(ui, "Comprar", vec2(84.0, 34.0), false, Color32::from_rgb(40, 90, 55)) && !self.buy_cart.is_empty() {
+                        buy = true;
+                    }
+                    if !self.buy_cart.is_empty() && text_button(ui, "Limpar", vec2(64.0, 34.0), false, PANEL) {
+                        clear = true;
+                    }
+                });
+            });
+        });
+        if let Some(id) = tapped {
+            if self.shop_pick != Some(id) {
+                amount = 1;
+            }
+            self.shop_pick = Some(id);
+        }
+        self.shop_amount = amount;
+        if add && let Some(entry) = picked {
+            let id = entry.item.item_id;
+            match self.buy_cart.iter_mut().find(|c| c.0 == id) {
+                Some(c) => c.1 = (c.1 + amount).min(99_999),
+                None => self.buy_cart.push((id, amount)),
+            }
+        }
+        if clear {
+            self.buy_cart.clear();
+        }
+        if buy {
+            self.pending.push(HudOut::Net(NetCommand::BuyItems { list_id: shop.list_id, orders: std::mem::take(&mut self.buy_cart) }));
+        }
+        if closed {
+            self.panel = Panel::None;
+            self.buy_seen = None;
+            self.pending.push(HudOut::CloseShop);
+        }
+    }
+
     /// The Classic teleport window (`ExShowTeleportUi`): the places, nearest first or by
     /// name, with their price; pick one and go.
     pub(super) fn teleport_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {

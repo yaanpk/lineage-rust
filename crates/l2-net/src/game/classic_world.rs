@@ -2296,3 +2296,79 @@ mod auto_play_tests {
         assert_eq!(sent.len(), body.len());
     }
 }
+
+// --- NPC shops (buy lists) ---------------------------------------------------------------
+
+pub const EX_BUY_SELL_LIST: u16 = 0xb8;
+
+/// `ExBuySellList` (FE B8): the shop's buy side (type 0) is d 0, q adena, d list id, d bag
+/// slots, h count and per product the inventory item layout then q price. The sell side (type
+/// 1) is not read.
+pub fn read_buy_list(body: &[u8]) -> Result<Option<super::packets::ShopList>> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    if r.read_d()? != 0 {
+        return Ok(None);
+    }
+    let money = r.read_q()?;
+    let list_id = r.read_d()?;
+    r.read_d()?;
+    let count = r.read_h()?;
+    let mut items = Vec::with_capacity(usize::from(count).min(1024));
+    for _ in 0..count {
+        let item = read_item(&mut r)?;
+        let price = r.read_q()?;
+        items.push(super::packets::PricedItem {
+            item: super::packets::TradeItem {
+                type1: 0,
+                object_id: item.object_id,
+                item_id: item.item_id,
+                count: item.count,
+                type2: item.type2,
+                custom_type1: item.custom_type1,
+                body_part: item.body_part,
+                enchant: item.enchant,
+                custom_type2: 0,
+            },
+            price: i32::try_from(price).unwrap_or(i32::MAX),
+        });
+    }
+    Ok(Some(super::packets::ShopList { money: i32::try_from(money).unwrap_or(i32::MAX), list_id, items }))
+}
+
+#[cfg(test)]
+mod buy_list_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_buy_side_of_an_npc_shop_and_skips_the_sell_side() {
+        let mut b = vec![0xfe, 0xb8, 0x00];
+        b.extend(0i32.to_le_bytes());
+        b.extend(12_345i64.to_le_bytes());
+        b.extend(9001i32.to_le_bytes());
+        b.extend(80i32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        // item: mask, oid, id, loc, count, type2, ctype1, equipped, bodypart, enchant, mana, c, time, c, c, c
+        b.extend(0u16.to_le_bytes());
+        b.extend(0i32.to_le_bytes());
+        b.extend(1835i32.to_le_bytes());
+        b.push(0);
+        b.extend(0i64.to_le_bytes());
+        b.extend([5, 0]);
+        b.extend(0u16.to_le_bytes());
+        b.extend(0i64.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend((-1i32).to_le_bytes());
+        b.push(0);
+        b.extend((-9999i32).to_le_bytes());
+        b.extend([1, 0, 0]);
+        b.extend(15i64.to_le_bytes());
+        let list = read_buy_list(&b).unwrap().unwrap();
+        assert_eq!((list.money, list.list_id, list.items.len()), (12_345, 9001, 1));
+        assert_eq!((list.items[0].item.item_id, list.items[0].price), (1835, 15));
+        let mut sell = vec![0xfe, 0xb8, 0x00];
+        sell.extend(1i32.to_le_bytes());
+        assert!(read_buy_list(&sell).unwrap().is_none());
+    }
+}

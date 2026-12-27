@@ -65,6 +65,7 @@ enum Panel {
     System,
     /// A multisell shop the server opened.
     Shop,
+    Buy,
     /// Making, editing and using macros (Alt+R on the PC).
     Macros,
     Options,
@@ -128,6 +129,8 @@ pub struct MobileHud {
     shop_pick: Option<i32>,
     shop_amount: i32,
     shop_seen: Option<(i32, usize)>,
+    buy_seen: Option<(i32, usize)>,
+    buy_cart: Vec<(i32, i32)>,
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
@@ -216,6 +219,8 @@ impl Default for MobileHud {
             shop_pick: None,
             shop_amount: 1,
             shop_seen: None,
+            buy_seen: None,
+            buy_cart: Vec::new(),
             auto_play: false,
             k: 1.0,
             picker_tab: 0,
@@ -348,6 +353,15 @@ impl MobileHud {
             self.shop_amount = 1;
         }
         self.shop_seen = shop;
+        let buy = view.world.windows.buy.as_ref().map(|s| (s.list_id, s.items.len()));
+        if buy.is_some() && buy != self.buy_seen {
+            self.panel = Panel::Buy;
+            self.shop_pick = None;
+            self.buy_cart.clear();
+            self.pending.push(HudOut::CloseHtml);
+            self.shop_amount = 1;
+        }
+        self.buy_seen = buy;
         let now = ctx.input(|i| i.time);
         if let Some(setting) = view.world.auto_play
             && setting.active != self.auto_play
@@ -385,6 +399,7 @@ impl MobileHud {
             Panel::Map => self.map_window(ctx, view, screen),
             Panel::System => self.system_window(ctx, screen),
             Panel::Shop => self.multisell_window(ctx, view, screen),
+            Panel::Buy => self.buy_window(ctx, view, screen),
             Panel::Macros => self.macros_window(ctx, view, screen),
             Panel::Options => self.options_window(ctx, screen),
             Panel::Petition => self.petition_window(ctx, screen),
