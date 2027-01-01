@@ -2301,6 +2301,32 @@ mod auto_play_tests {
 
 pub const EX_BUY_SELL_LIST: u16 = 0xb8;
 
+/// `ExAutoSoulShot` (FE 0C): item id, on/off, shot type.
+pub const EX_AUTO_SOUL_SHOT: u16 = 0x0c;
+
+/// `ExRequestActivateAutoShortcut` (D0 171): shortcut slot (page × 12 + place) and on/off; the
+/// server's auto-hunt then uses that skill (attacks on the target, buffs when they run out).
+pub fn request_activate_auto_shortcut(slot: i16, active: bool) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xd0);
+    w.write_h(0x171);
+    w.write_h(slot as u16);
+    w.write_c(u8::from(active));
+    w.into_bytes()
+}
+
+/// `RequestAutoSoulShot` (D0 0D): item id, on/off and the shot type (0 soulshot, 1 spiritshot,
+/// 2 beast soulshot, 3 beast spiritshot), which Classic reads and echoes.
+pub fn request_auto_soul_shot(item_id: i32, enable: bool, kind: i32) -> Vec<u8> {
+    let mut w = crate::wire::Writer::new();
+    w.write_c(0xd0);
+    w.write_h(0x0d);
+    w.write_d(item_id);
+    w.write_d(i32::from(enable));
+    w.write_d(kind);
+    w.into_bytes()
+}
+
 /// `ExBuySellList` (FE B8): the shop's buy side (type 0) is d 0, q adena, d list id, d bag
 /// slots, h count and per product the inventory item layout then q price. The sell side (type
 /// 1) is not read.
@@ -2370,5 +2396,62 @@ mod buy_list_tests {
         let mut sell = vec![0xfe, 0xb8, 0x00];
         sell.extend(1i32.to_le_bytes());
         assert!(read_buy_list(&sell).unwrap().is_none());
+    }
+}
+
+pub const OP_SYSTEM_MESSAGE: u8 = 0x62;
+
+/// Classic `SystemMessage` (0x62): h id, c count, then per argument a type byte and its value
+/// (text, int, skill id + level + sub-level, short, long, three ints, byte).
+pub fn read_system_message(body: &[u8]) -> crate::wire::Result<crate::game::packets::SystemMessage> {
+    use crate::game::packets::{SystemMessage, SystemMessageArg};
+    let mut r = crate::wire::Reader::new(body);
+    r.read_c()?;
+    let id = i32::from(r.read_h()?);
+    let count = r.read_c()?;
+    let mut args = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let kind = r.read_c()?;
+        let arg = match kind {
+            0 | 12 => SystemMessageArg::Text(r.read_s()?),
+            1 | 11 => SystemMessageArg::Number(r.read_d()?),
+            2 => SystemMessageArg::NpcName(r.read_d()?),
+            3 => SystemMessageArg::ItemName(r.read_d()?),
+            4 => {
+                let id = r.read_d()?;
+                let level = i32::from(r.read_h()?);
+                r.read_h()?;
+                SystemMessageArg::SkillName { id, level }
+            }
+            5 => SystemMessageArg::CastleName(i32::from(r.read_h()?)),
+            10 | 13 | 15 => SystemMessageArg::Number(i32::from(r.read_h()?)),
+            6 => SystemMessageArg::Text(r.read_q()?.to_string()),
+            7 | 16 => {
+                let (x, y, z) = (r.read_d()?, r.read_d()?, r.read_d()?);
+                SystemMessageArg::Text(format!("{x}, {y}, {z}"))
+            }
+            9 | 20 | 24 | 26 => SystemMessageArg::Number(i32::from(r.read_c()?)),
+            other => SystemMessageArg::Unknown { kind: i32::from(other) },
+        };
+        args.push(arg);
+    }
+    Ok(SystemMessage { id, args })
+}
+
+#[cfg(test)]
+mod system_message_tests {
+    #[test]
+    fn reads_a_classic_system_message() {
+        // id 35 (hit for damage), int 123, npc 20001, long 5.
+        let mut body = vec![0x62, 35, 0, 3, 1];
+        body.extend_from_slice(&123i32.to_le_bytes());
+        body.push(2);
+        body.extend_from_slice(&(1_000_000 + 20001i32).to_le_bytes());
+        body.push(6);
+        body.extend_from_slice(&5i64.to_le_bytes());
+        let message = super::read_system_message(&body).unwrap();
+        assert_eq!(message.id, 35);
+        assert_eq!(message.args.len(), 3);
+        assert_eq!(message.args[2], crate::game::packets::SystemMessageArg::Text("5".into()));
     }
 }

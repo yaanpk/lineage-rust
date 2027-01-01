@@ -219,7 +219,8 @@ pub fn load_character(
     });
     let mut appearance = appearance.clone();
     appearance.parts.retain(|part| match part.placement {
-        killer_assets::pawn::Placement::Enchanted { hero, .. } => enchant_enabled(options.enchant_mesh_show, appearance.enchant_effect, hero),
+        // Clients whose ini has no [EnchantEffect] still glow from +4, as the PC does by default.
+        killer_assets::pawn::Placement::Enchanted { hero, .. } => enchant_enabled(options.enchant_mesh_show.or(Some(4)), appearance.enchant_effect, hero),
         _ => true,
     });
     for part in &mut appearance.parts {

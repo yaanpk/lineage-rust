@@ -442,6 +442,10 @@ impl Session {
                 Err(error) => world(Err(error)),
             },
             cw::OP_QUEST_LIST => world(cw::read_quest_list(body).map(WorldEvent::QuestList)),
+            cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_AUTO_SOUL_SHOT) => match l2_net::game::read_ex_auto_soul_shot(body) {
+                Ok(shot) => (Some(SessionEvent::World(WorldEvent::AutoSoulShot(shot))), vec![], None),
+                Err(_) => (None, vec![], None),
+            },
             cw::OP_EX if cw::ex_opcode(body) == Some(cw::EX_BUY_SELL_LIST) => match cw::read_buy_list(body) {
                 Ok(Some(list)) => (Some(SessionEvent::World(WorldEvent::BuyList(list))), vec![], None),
                 Ok(None) => (None, vec![], None),
@@ -457,6 +461,7 @@ impl Session {
                 (None, Vec::new(), None)
             }
             cw::OP_CREATURE_SAY => world(cw::read_creature_say(body).map(WorldEvent::Say2)),
+            cw::OP_SYSTEM_MESSAGE => world(cw::read_system_message(body).map(WorldEvent::SystemMessage)),
             cw::OP_CHAR_INFO => world(cw::read_char_info(body).map(|info| WorldEvent::CharInfo(Box::new(info)))),
             cw::OP_ITEM_LIST => match cw::read_item_list(body) {
                 Ok(Some(list)) => {

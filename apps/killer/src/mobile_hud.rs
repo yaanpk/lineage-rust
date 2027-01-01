@@ -312,6 +312,32 @@ impl MobileHud {
         }
     }
 
+    /// The pages the auto-hunt uses (page 1 when none is set).
+    pub(super) fn auto_pages(&self) -> u16 {
+        if self.layout.auto_pages == 0 { 1 } else { self.layout.auto_pages }
+    }
+
+    /// Tells the server which shortcuts the auto-hunt uses: every skill on the chosen pages, in
+    /// slot order, on when `on`, off otherwise.
+    pub(super) fn send_auto_shortcuts(&mut self, view: &MobileView, on: bool) {
+        if l2_dat::classic_protocol().is_none() {
+            return;
+        }
+        let pages = self.auto_pages();
+        let mut slots: Vec<i32> = view
+            .world
+            .shortcuts
+            .iter()
+            .filter(|s| matches!(s.kind, ShortcutKind::Skill { .. }))
+            .filter(|s| (0..16).any(|page| pages & (1 << page) != 0 && s.slot / 12 == page))
+            .map(|s| s.slot)
+            .collect();
+        slots.sort_unstable();
+        for slot in slots {
+            self.pending.push(HudOut::Net(NetCommand::ActivateAutoShortcut { slot: slot as i16, active: on }));
+        }
+    }
+
     /// A line at the top of the screen for a few seconds.
     fn toast(&mut self, ctx: &egui::Context, text: &str) {
         self.toast_text = Some((text.to_string(), ctx.input(|i| i.time)));
@@ -365,7 +391,7 @@ impl MobileHud {
         self.radar(ctx, view, page);
         self.menu_buttons(ctx, view, page);
         self.skill_wheel(ctx, view, page);
-        self.action_row(ctx, page);
+        self.action_row(ctx, view, page);
         self.quick_bar(ctx, view, page);
         self.chat_box(ctx, view, page);
         self.system_messages(ctx, view, page);
@@ -685,6 +711,13 @@ impl MobileHud {
                     }
                 }
                 p.circle_stroke(c, SLOT_R - 0.5, Stroke::new(if pressed { 2.0 } else { 1.0 }, if pressed { Color32::WHITE } else { Color32::from_rgba_premultiplied(170, 170, 180, 220) }));
+                if content.is_some_and(|s| Self::shortcut_active(view, s.kind)) {
+                    // On: a pulsing gold ring, as the PC lights an active shot or toggle.
+                    let t = (ui.ctx().input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
+                    p.circle_stroke(c, SLOT_R + 0.5, Stroke::new(2.5, Color32::from_rgba_unmultiplied(255, 200, 60, (150.0 + 105.0 * t) as u8)));
+                    p.circle_stroke(c, SLOT_R + 2.5, Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 230, 140, (60.0 * t) as u8)));
+                    ui.ctx().request_repaint();
+                }
                 // The slot's number beside it, as the phone clients show.
                 outlined_text(p, c + vec2(-SLOT_R * 0.9, -SLOT_R * 0.9), Align2::CENTER_CENTER, &(index + 1).to_string(), 8.5);
                 if let Some(ShortcutKind::Item { object_id }) = content.map(|s| s.kind)
@@ -728,7 +761,7 @@ impl MobileHud {
                 match content {
                     Some(shortcut) => {
                         if response.clicked() {
-                            match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl || view.world.target.is_some_and(|t| self.forces_attack(view.world, t)), self.shift)) {
+                            match (shortcut.kind, self.shortcut_net(view, shortcut.kind)) {
                                 (ShortcutKind::Action { id }, _) => self.use_action(view, id),
                                 (_, Some(command)) => self.pending.push(HudOut::Net(command)),
                                 (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
@@ -784,7 +817,7 @@ impl MobileHud {
 
     /// The round buttons around the attack button, as the phone clients have them: AUTO, CTRL,
     /// SHIFT, next target, pick up, PvP and the padlock, and the arc of numbered shortcut pages.
-    fn action_row(&mut self, ctx: &egui::Context, screen: Rect) {
+    fn action_row(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let center = wheel_center(screen);
         let alpha = self.layout.place(Elem::Actions).alpha;
         let pickup = self.icon(Some(PICKUP_ICON.to_string()));
@@ -818,6 +851,7 @@ impl MobileHud {
                         // Classic's auto-hunt: the server picks targets and fights while it is on.
                         self.auto_play = !self.auto_play;
                         self.auto_play_sent = (f64::NEG_INFINITY, 0);
+                        self.send_auto_shortcuts(view, self.auto_play);
                         self.toast(ctx, if self.auto_play { "Auto LIGADO: o servidor caça os monstros por perto (não ataca em cidade/zona de paz)" } else { "Auto desligado" });
                     }
                     "m_act_ctrl" => self.ctrl = !self.ctrl,
@@ -884,6 +918,11 @@ impl MobileHud {
                     p.image(texture, rect.shrink(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
                 }
                 p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_premultiplied(120, 120, 130, 200)), egui::StrokeKind::Inside);
+                if shortcuts.get(&slot).is_some_and(|s| Self::shortcut_active(view, s.kind)) {
+                    let t = (ui.ctx().input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
+                    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.5, Color32::from_rgba_unmultiplied(255, 200, 60, (150.0 + 105.0 * t) as u8)), egui::StrokeKind::Inside);
+                    ui.ctx().request_repaint();
+                }
                 if let Some(ShortcutKind::Item { object_id }) = shortcuts.get(&slot).map(|s| s.kind)
                     && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id).filter(|i| i.count > 1)
                 {
@@ -896,7 +935,7 @@ impl MobileHud {
         });
         if let Some((slot, tap)) = used {
             match (shortcuts.get(&slot).copied(), tap) {
-                (Some(shortcut), true) => match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl || view.world.target.is_some_and(|t| self.forces_attack(view.world, t)), self.shift)) {
+                (Some(shortcut), true) => match (shortcut.kind, self.shortcut_net(view, shortcut.kind)) {
                     (ShortcutKind::Action { id }, _) => self.use_action(view, id),
                     (_, Some(command)) => self.pending.push(HudOut::Net(command)),
                     (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
@@ -1033,8 +1072,16 @@ impl MobileHud {
                                 .font(FontId::proportional(15.0))
                                 .hint_text("mensagem"),
                         );
-                        if std::mem::take(&mut self.chat_focus) {
-                            edit.request_focus();
+                        // The first frame of a new area is a sizing pass that can't take focus,
+                        // so keep asking until the field really has it: the keyboard then types
+                        // straight into it, with no second tap.
+                        if self.chat_focus {
+                            if edit.has_focus() {
+                                self.chat_focus = false;
+                            } else {
+                                edit.request_focus();
+                                ui.ctx().request_repaint();
+                            }
                         }
                         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let send = text_button(ui, "Enviar", vec2(62.0, 30.0), false, Color32::from_rgb(40, 90, 55)) || enter;
@@ -1042,7 +1089,10 @@ impl MobileHud {
                         if send {
                             let text = std::mem::take(&mut self.chat_text);
                             let trimmed = text.trim();
-                            if let Some(command) = trimmed.strip_prefix("//") {
+                            if let Some(command) = user_command(trimmed) {
+                                // /loc, /unstuck…: the PC sends these as user commands, not chat.
+                                self.pending.push(HudOut::Net(NetCommand::UserCommand { command }));
+                            } else if let Some(command) = trimmed.strip_prefix("//") {
                                 // GM commands go as the PC client sends them: //name args → admin_name args.
                                 if !command.trim().is_empty() {
                                     self.pending.push(HudOut::Net(NetCommand::BypassBuildCmd { command: command.trim().to_string() }));
@@ -1674,6 +1724,39 @@ impl MobileHud {
         ctx.request_repaint();
     }
 
+    /// What a tap on a shortcut sends: shots switch their automatic use on and off (and glow
+    /// while on), as on the PC; the rest as before.
+    fn shortcut_net(&self, view: &MobileView, kind: ShortcutKind) -> Option<NetCommand> {
+        if let ShortcutKind::Item { object_id } = kind
+            && let Some(item) = view.world.inventory.items.iter().find(|i| i.object_id == object_id)
+            && let Some(shot) = shot_kind(view.tables, item.item_id)
+        {
+            let on = view.world.combat.auto_soulshots.get(&item.item_id).copied().unwrap_or(false);
+            return Some(if l2_dat::classic_protocol().is_some() {
+                NetCommand::AutoShotClassic { item_id: item.item_id, enable: !on, kind: shot }
+            } else {
+                NetCommand::AutoSoulShot { item_id: item.item_id, enable: !on }
+            });
+        }
+        let ctrl = self.ctrl || view.world.target.is_some_and(|t| self.forces_attack(view.world, t));
+        shortcut_command(kind, ctrl, self.shift)
+    }
+
+    /// A shortcut that is "on": a shot in automatic use, or a skill whose effect is on me.
+    fn shortcut_active(view: &MobileView, kind: ShortcutKind) -> bool {
+        match kind {
+            ShortcutKind::Item { object_id } => view
+                .world
+                .inventory
+                .items
+                .iter()
+                .find(|i| i.object_id == object_id)
+                .is_some_and(|i| view.world.combat.auto_soulshots.get(&i.item_id).copied().unwrap_or(false)),
+            ShortcutKind::Skill { skill_id, .. } => view.world.buffs.iter().any(|b| b.skill_id == skill_id),
+            _ => false,
+        }
+    }
+
     fn icon(&mut self, name: Option<String>) -> Option<egui::TextureId> {
         self.icons.as_mut()?.get(&name?)
     }
@@ -2100,6 +2183,23 @@ fn group_thousands(value: i32) -> String {
 }
 
 /// A stack count as the phone clients print it: 99+ past ninety-nine.
+/// The shot type of an item (0 soulshot, 1 spiritshot, 2 beast soulshot, 3 beast spiritshot),
+/// `None` for anything that is not a shot.
+fn shot_kind(tables: Option<&DatTables>, item_id: i32) -> Option<i32> {
+    let name = item_name(tables, item_id).to_ascii_lowercase();
+    if name.contains("beast spiritshot") || name.contains("beast spirit shot") {
+        Some(3)
+    } else if name.contains("beast soulshot") || name.contains("beast soul shot") {
+        Some(2)
+    } else if name.contains("spiritshot") || name.contains("spirit shot") {
+        Some(1)
+    } else if name.contains("soulshot") || name.contains("soul shot") {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 fn compact_count(count: i32) -> String {
     if count > 99 { "99+".to_string() } else { count.to_string() }
 }
@@ -2380,6 +2480,26 @@ fn short(text: &str, max: usize) -> String {
         let cut: String = text.chars().take(max.saturating_sub(1)).collect();
         format!("{cut}…")
     }
+}
+
+/// The PC's slash commands that go to the server as `RequestUserCommand`.
+fn user_command(text: &str) -> Option<i32> {
+    let word = text.strip_prefix('/')?.split_whitespace().next()?.to_ascii_lowercase();
+    Some(match word.as_str() {
+        "loc" => 0,
+        "unstuck" | "escape" => 52,
+        "mount" => 61,
+        "dismount" => 62,
+        "time" => 77,
+        "partyinfo" => 81,
+        "attackwarlist" => 88,
+        "underattacklist" => 89,
+        "warlist" => 90,
+        "clanpenalty" => 100,
+        "olympiadstat" => 109,
+        "instancezone" => 114,
+        _ => return None,
+    })
 }
 
 fn chat_text(line: &ChatLine) -> Option<String> {

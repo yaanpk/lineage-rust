@@ -128,6 +128,10 @@ pub enum NetCommand {
     PartyLootModification { loot_type: i32 },
     AnswerPartyLootModification { accept: bool },
     AutoSoulShot { item_id: i32, enable: bool },
+    /// Classic's form, with the shot type.
+    AutoShotClassic { item_id: i32, enable: bool, kind: i32 },
+    /// Classic auto-hunt: use the shortcut in `slot` automatically.
+    ActivateAutoShortcut { slot: i16, active: bool },
     CharacterCreate(Box<NewCharacter>),
     CharacterDelete { slot: i32 },
     NewCharacter,
@@ -329,6 +333,8 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         NetCommand::ExAcceptJoinMpcc { accept } => Some(hw::request_ex_accept_join_mpcc(*accept)),
         NetCommand::ExOustFromMpcc { name } => Some(hw::request_ex_oust_from_mpcc(name)),
         NetCommand::AutoSoulShot { item_id, enable } => Some(hw::request_auto_soul_shot(*item_id, *enable)),
+        NetCommand::AutoShotClassic { item_id, enable, kind } => Some(l2_net::game::classic_world::request_auto_soul_shot(*item_id, *enable, *kind)),
+        NetCommand::ActivateAutoShortcut { slot, active } => Some(l2_net::game::classic_world::request_activate_auto_shortcut(*slot, *active)),
         NetCommand::ExEnchantSkillInfo { skill_id, level } => Some(hw::request_ex_enchant_skill_info(*skill_id, *level)),
         NetCommand::ExEnchantSkill { skill_id, level } => Some(hw::request_ex_enchant_skill(*skill_id, *level)),
         NetCommand::ExPledgeCrestLarge { crest_id } => Some(hw::request_ex_pledge_crest_large(*crest_id)),
@@ -556,6 +562,8 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::Reload => Some(request_reload()),
         NetCommand::ChangePartyLeader { name } => Some(request_change_party_leader(name)),
         NetCommand::AutoSoulShot { item_id, enable } => Some(request_auto_soul_shot(*item_id, *enable)),
+        NetCommand::AutoShotClassic { item_id, enable, kind } => Some(l2_net::game::classic_world::request_auto_soul_shot(*item_id, *enable, *kind)),
+        NetCommand::ActivateAutoShortcut { slot, active } => Some(l2_net::game::classic_world::request_activate_auto_shortcut(*slot, *active)),
         NetCommand::CharacterCreate(character) => Some(character_create(character)),
         NetCommand::CharacterDelete { slot } => Some(character_delete(*slot)),
         NetCommand::NewCharacter => Some(new_character()),

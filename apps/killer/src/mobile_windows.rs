@@ -204,6 +204,8 @@ impl MobileHud {
         let adena_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Adena".to_string()));
         let weight_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Weight".to_string()));
         let trash_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Trash".to_string()));
+        let dye_names: Vec<String> = view.world.henna.info.as_ref().map(|h| h.symbols.iter().filter_map(|s| view.tables.and_then(|t| t.hennagrp.get(&(s.0 as u32))).map(|g| g.icon.clone())).collect()).unwrap_or_default();
+        let dye_icons: std::collections::HashMap<String, Option<egui::TextureId>> = dye_names.into_iter().map(|n| { let t = self.icon(Some(n.clone())); (n, t) }).collect();
         let picked = match self.picked {
             Some(Picked::Item(object_id)) => all.iter().find(|i| i.object_id == object_id).cloned(),
             _ => None,
@@ -225,9 +227,10 @@ impl MobileHud {
             // Left: what is worn, in the PC doll's places. Right: the bag and its bar.
             let full = ui.available_rect_before_wrap();
             let gap = 4.0;
-            let doll_w = (full.width() * 0.36).min(full.height() * PAPERDOLL_W / PAPERDOLL_H);
+            let dye_h = 50.0;
+            let doll_w = (full.width() * 0.36).min((full.height() - dye_h) * PAPERDOLL_W / PAPERDOLL_H).max(150.0);
             let doll_rect = Rect::from_min_size(full.min, vec2(doll_w, full.height()));
-            let scale = (doll_w / PAPERDOLL_W).min(full.height() / PAPERDOLL_H);
+            let scale = (doll_w / PAPERDOLL_W).min((full.height() - dye_h) / PAPERDOLL_H);
             let doll = Rect::from_min_size(doll_rect.min, vec2(PAPERDOLL_W, PAPERDOLL_H) * scale);
             ui.painter().rect(doll_rect, CornerRadius::same(4), Color32::from_rgb(18, 16, 14), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
             for (k, place) in PAPERDOLL.iter().enumerate() {
@@ -257,6 +260,28 @@ impl MobileHud {
                     p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(150, 120, 60)) }, egui::StrokeKind::Inside);
                     if response.clicked() {
                         tapped = Some(item.object_id);
+                    }
+                }
+            }
+            // The dyes (tattoos) under the doll, as the PC shows them.
+            {
+                let symbols: Vec<i32> = view.world.henna.info.as_ref().map(|h| h.symbols.iter().map(|s| s.0).collect()).unwrap_or_default();
+                let slots = view.world.henna.info.as_ref().map_or(3, |h| h.slots.clamp(symbols.len() as i32, 4).max(3)) as usize;
+                let size = 38.0;
+                let row_w = slots as f32 * (size + gap) - gap;
+                let y = doll_rect.bottom() - dye_h + 4.0;
+                let p = ui.painter();
+                p.text(pos2(doll_rect.left() + 6.0, y - 2.0), Align2::LEFT_BOTTOM, "Tatuagens", FontId::proportional(10.0), Color32::from_gray(170));
+                for i in 0..slots {
+                    let rect = Rect::from_min_size(pos2(doll_rect.center().x - row_w / 2.0 + i as f32 * (size + gap), y), vec2(size, size));
+                    p.rect(rect, CornerRadius::same(3), Color32::from_rgb(12, 12, 14), Stroke::new(1.0, Color32::from_rgb(90, 80, 60)), egui::StrokeKind::Inside);
+                    if let Some(symbol) = symbols.get(i) {
+                        let icon = view.tables.and_then(|t| t.hennagrp.get(&(*symbol as u32))).map(|h| h.icon.clone());
+                        if let Some(texture) = icon.and_then(|name| dye_icons.get(&name).copied().flatten()) {
+                            p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        } else {
+                            p.text(rect.center(), Align2::CENTER_CENTER, "•", FontId::proportional(18.0), GOLD);
+                        }
                     }
                 }
             }
@@ -1455,6 +1480,8 @@ impl MobileHud {
         let system_box = !self.layout.hide_system_box;
         let graphics = format!("Gráficos: {}", super::graphics_label(self.layout.graphics));
         let speed = format!("Câmera: {:.0}%", self.camera_sensitivity() * 100.0);
+        let pages = self.auto_pages().count_ones();
+        let auto = if pages == 1 { "Auto usa: página 1".to_string() } else { format!("Auto usa: páginas 1 a {pages}") };
         let closed = Self::framed_window(ctx, "m_win_options", "Opções", screen, |ui| {
             let entries = [
                 ("Editar HUD", "mover e redimensionar cada parte".to_string()),
@@ -1462,6 +1489,7 @@ impl MobileHud {
                 (if system_box { "Msg. do sistema: ligadas" } else { "Msg. do sistema: desligadas" }, "caixinha acima do chat".to_string()),
                 (graphics.as_str(), "toque: baixa · média · alta".to_string()),
                 (speed.as_str(), "toque: giro ao arrastar o dedo".to_string()),
+                (auto.as_str(), "skills que o Auto usa, na ordem dos atalhos".to_string()),
             ];
             // One entry per row keeps the descriptions legible at Status width.
             let column = ui.available_width();
@@ -1483,8 +1511,14 @@ impl MobileHud {
         match chosen {
             Some(0) => self.start_editing(),
             Some(1) => self.toggle_lock(),
-            Some(choice @ 2..=4) => {
+            Some(choice @ 2..=5) => {
                 match choice {
+                    5 => {
+                        // 1 → 1–2 → 1–3 → 1–4 → 1–5 → 1.
+                        let n = self.auto_pages().count_ones() % 5 + 1;
+                        self.layout.auto_pages = (1u16 << n) - 1;
+                        self.toast(ctx, &format!("Auto usa as skills das páginas 1 a {n}"));
+                    }
                     2 => self.layout.hide_system_box = !self.layout.hide_system_box,
                     3 => {
                         // Baixa → Média → Alta → Baixa.
@@ -1495,11 +1529,12 @@ impl MobileHud {
                         };
                         self.pending.push(HudOut::Graphics(self.layout.graphics));
                     }
-                    _ => {
+                    4 => {
                         let now = if self.layout.camera_speed == 0 { 100 } else { self.layout.camera_speed };
                         let at = super::CAMERA_SPEEDS.iter().position(|s| *s == now).unwrap_or(2);
                         self.layout.camera_speed = super::CAMERA_SPEEDS[(at + 1) % super::CAMERA_SPEEDS.len()];
                     }
+                    _ => {}
                 }
                 if let Some(path) = &self.layout_path {
                     let _ = self.layout.save(path);
