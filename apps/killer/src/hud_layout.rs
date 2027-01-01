@@ -119,11 +119,14 @@ pub struct Place {
     pub dy: f32,
     pub scale: f32,
     pub alpha: f32,
+    /// Taken off the screen with the editor's bin; added back from its list.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl Default for Place {
     fn default() -> Self {
-        Place { dx: 0.0, dy: 0.0, scale: 1.0, alpha: 1.0 }
+        Place { dx: 0.0, dy: 0.0, scale: 1.0, alpha: 1.0, hidden: false }
     }
 }
 
@@ -286,11 +289,11 @@ mod tests {
         let path = HudLayout::path(&dir);
         let mut layout = HudLayout::default();
         layout.active = 1;
-        layout.profile_mut().set(Elem::Chat, Place { dx: 30.0, dy: -12.0, scale: 9.0, alpha: 0.6 });
+        layout.profile_mut().set(Elem::Chat, Place { dx: 30.0, dy: -12.0, scale: 9.0, alpha: 0.6, hidden: false });
         layout.save(&path).unwrap();
         let back = HudLayout::load(&path);
         assert_eq!(back.active, 1);
-        assert_eq!(back.place(Elem::Chat), Place { dx: 30.0, dy: -12.0, scale: MAX_SCALE, alpha: 0.6 });
+        assert_eq!(back.place(Elem::Chat), Place { dx: 30.0, dy: -12.0, scale: MAX_SCALE, alpha: 0.6, hidden: false });
         assert_eq!(back.profiles[0].get(Elem::Chat), Place::default());
         std::fs::remove_dir_all(dir).ok();
     }

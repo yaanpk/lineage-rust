@@ -131,7 +131,6 @@ pub struct MobileHud {
     shop_amount: i32,
     shop_seen: Option<(i32, usize)>,
     buy_seen: Option<(i32, usize)>,
-    buy_cart: Vec<(i32, i32)>,
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
@@ -222,7 +221,6 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             buy_seen: None,
-            buy_cart: Vec::new(),
             auto_play: false,
             k: 1.0,
             picker_tab: 0,
@@ -359,7 +357,6 @@ impl MobileHud {
         if buy.is_some() && buy != self.buy_seen {
             self.panel = Panel::Buy;
             self.shop_pick = None;
-            self.buy_cart.clear();
             self.pending.push(HudOut::CloseHtml);
             self.shop_amount = 1;
         }
@@ -684,7 +681,7 @@ impl MobileHud {
                 match content {
                     Some(shortcut) => {
                         if response.clicked() {
-                            match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl, self.shift)) {
+                            match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl || view.world.target.is_some_and(|t| self.forces_attack(view.world, t)), self.shift)) {
                                 (ShortcutKind::Action { id }, _) => self.use_action(view, id),
                                 (_, Some(command)) => self.pending.push(HudOut::Net(command)),
                                 (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
@@ -848,7 +845,7 @@ impl MobileHud {
         });
         if let Some((slot, tap)) = used {
             match (shortcuts.get(&slot).copied(), tap) {
-                (Some(shortcut), true) => match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl, self.shift)) {
+                (Some(shortcut), true) => match (shortcut.kind, shortcut_command(shortcut.kind, self.ctrl || view.world.target.is_some_and(|t| self.forces_attack(view.world, t)), self.shift)) {
                     (ShortcutKind::Action { id }, _) => self.use_action(view, id),
                     (_, Some(command)) => self.pending.push(HudOut::Net(command)),
                     (ShortcutKind::Macro { id }, None) => self.run_macro(view, id),
@@ -1032,8 +1029,11 @@ impl MobileHud {
         let hub: Option<usize> = if matches!(id, "m_html" | "m_win_tinfo") { None } else { ctx.data(|d| d.get_temp(egui::Id::new("m_hub"))) };
         let hub_icons: Vec<Option<egui::TextureId>> = ctx.data(|d| d.get_temp(egui::Id::new("m_hub_icons"))).unwrap_or_default();
         let id = if hub.is_some() { "m_win_hub" } else { id };
-        let width = width.min(screen.width() - 8.0);
-        let height = height.min(screen.height() - 24.0).max(160.0);
+        // The size the player dragged the corner to, on top of the default.
+        let grown: Vec2 = ctx.data(|d| d.get_temp(egui::Id::new((id, "grown")))).unwrap_or_default();
+        let width = (width + grown.x).clamp(260.0, screen.width() - 8.0);
+        let height = (height + grown.y).min(screen.height() - 24.0).max(160.0);
+        let mut resized = Vec2::ZERO;
         let mut close = false;
         let mut dragged = Vec2::ZERO;
         // Centred on the screen; the menu, system menu and options open on the right, between
@@ -1095,8 +1095,31 @@ impl MobileHud {
                     }
                 });
                 window_trim(ui.painter(), response.response.rect);
+                // The corner grip: drag it to make the window bigger or smaller.
+                let frame = response.response.rect;
+                // It straddles the corner, so it never sits on a button of the window.
+                let grip = Rect::from_min_max(frame.right_bottom() - vec2(10.0, 10.0), frame.right_bottom() + vec2(18.0, 18.0));
+                let handle = ui.interact(grip, egui::Id::new((id, "grip")), Sense::drag());
+                resized = handle.drag_delta();
+                let p = ui.painter();
+                let color = if handle.dragged() { GOLD } else { Color32::from_rgb(190, 165, 110) };
+                let corner = frame.right_bottom() + vec2(6.0, 6.0);
+                p.circle_filled(corner, 11.0, Color32::from_rgba_unmultiplied(13, 20, 30, 230));
+                p.circle_stroke(corner, 11.0, Stroke::new(1.5, color));
+                for i in 0..2 {
+                    let d = 3.0 + i as f32 * 4.0;
+                    p.line_segment([corner + vec2(-d, 5.0), corner + vec2(5.0, -d)], Stroke::new(1.8, color));
+                }
             });
         move_window(ctx, id, dragged);
+        if resized != Vec2::ZERO {
+            ctx.data_mut(|d| {
+                let grown = d.get_temp_mut_or_default::<Vec2>(egui::Id::new((id, "grown")));
+                *grown += resized;
+                grown.x = grown.x.clamp(-600.0, 2000.0);
+                grown.y = grown.y.clamp(-600.0, 2000.0);
+            });
+        }
         close
     }
 
@@ -1197,7 +1220,13 @@ impl MobileHud {
     fn apply_layout(&self, ctx: &egui::Context) {
         let zoom = egui::emath::TSTransform::from_scaling(self.k);
         for elem in Elem::all() {
-            let transform = self.bounds.get(&elem).map_or(egui::emath::TSTransform::IDENTITY, |bounds| self.layout.place(elem).transform(elem, *bounds));
+            let place = self.layout.place(elem);
+            let transform = if place.hidden {
+                // Off the screen: not drawn where anyone can see or touch it.
+                egui::emath::TSTransform::from_translation(vec2(-100_000.0, -100_000.0))
+            } else {
+                self.bounds.get(&elem).map_or(egui::emath::TSTransform::IDENTITY, |bounds| place.transform(elem, *bounds))
+            };
             for id in elem.area_ids() {
                 ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), zoom * transform);
             }
@@ -1337,7 +1366,7 @@ impl MobileHud {
     /// A frame over each part: drag it to move it, tap it to pick it for the sliders.
     fn edit_overlay(&mut self, ctx: &egui::Context, screen: Rect) {
         let selected = self.editor.as_ref().and_then(|e| e.selected);
-        let mut order: Vec<Elem> = Elem::all().into_iter().filter(|e| Some(*e) != selected).collect();
+        let mut order: Vec<Elem> = Elem::all().into_iter().filter(|e| Some(*e) != selected && !self.layout.place(*e).hidden).collect();
         order.extend(selected);
         for elem in order {
             let Some(bounds) = self.bounds.get(&elem).copied() else { continue };
@@ -1448,6 +1477,9 @@ impl MobileHud {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(elem.label()).size(14.0).color(GOLD).strong());
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if text_button(ui, "Lixeira", vec2(76.0, 26.0), false, Color32::from_rgb(130, 35, 28)) {
+                                        place.hidden = true;
+                                    }
                                     if text_button(ui, "Padrão", vec2(70.0, 26.0), false, PANEL) {
                                         place = Place::default();
                                     }
@@ -1479,8 +1511,13 @@ impl MobileHud {
                                 place.scale = size / 100.0;
                             }
                             if place != self.layout.place(elem) {
-                                if let Some(bounds) = self.bounds.get(&elem) {
+                                if let Some(bounds) = self.bounds.get(&elem)
+                                    && !place.hidden
+                                {
                                     place = crate::hud_layout::keep_on_screen(elem, place, *bounds, screen);
+                                }
+                                if place.hidden {
+                                    editor.selected = None;
                                 }
                                 self.layout.profile_mut().set(elem, place);
                                 editor.confirm_exit = false;
@@ -1489,6 +1526,25 @@ impl MobileHud {
                         None => {
                             ui.label(egui::RichText::new("Toque numa parte do HUD para escolher; arraste para mover.").size(13.0).color(Color32::from_gray(190)));
                         }
+                    }
+                    // What was taken off: a tap puts it back where it was.
+                    let hidden: Vec<Elem> = Elem::all().into_iter().filter(|e| self.layout.place(*e).hidden).collect();
+                    if !hidden.is_empty() {
+                        ui.add(egui::Separator::default().spacing(4.0));
+                        ui.label(egui::RichText::new("Fora da tela (toque para pôr de volta):").size(12.0).color(Color32::from_gray(190)));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                            for elem in hidden {
+                                let label = format!("+ {}", elem.label());
+                                let w = (label.chars().count() as f32 * 7.0 + 16.0).max(60.0);
+                                if text_button(ui, &label, vec2(w, 26.0), false, Color32::from_rgb(40, 80, 50)) {
+                                    let place = Place { hidden: false, ..self.layout.place(elem) };
+                                    self.layout.profile_mut().set(elem, place);
+                                    editor.selected = Some(elem);
+                                    editor.confirm_exit = false;
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -2624,6 +2680,57 @@ mod paint_tests {
         assert!(ctx.layer_id_at(line).is_some(), "the touch would go to the game");
     }
 
+    /// Where a text is drawn in the last frame's shapes.
+    fn text_at(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<Pos2> {
+        fn walk(shape: &egui::Shape, wanted: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == wanted => Some(text.visual_bounding_rect().center()),
+                egui::Shape::Vec(list) => list.iter().find_map(|s| walk(s, wanted)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| walk(&c.shape, wanted))
+    }
+
+    fn tap_button(hud: &mut MobileHud, world: &World, screen: Vec2, label: &str) -> bool {
+        let ctx = egui::Context::default();
+        let mut at = None;
+        for frame in 0..8 {
+            let events = match (frame, at) {
+                (5, Some(p)) => vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+                (6, Some(p)) => vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+                _ => vec![],
+            };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let view = MobileView { world, tables: None, chat: Vec::new(), client_root: std::path::Path::new("/nonexistent"), anchors: Vec::new() };
+                hud.paint(ui.ctx(), &view);
+            });
+            output.textures_delta.clear();
+            if frame == 4 {
+                at = text_at(&output.shapes, label);
+            }
+        }
+        at.is_some()
+    }
+
+    #[test]
+    fn taking_off_worn_gear_from_the_inventory_sends_the_request() {
+        let mut world = World::default();
+        world.inventory.items = vec![l2_net::game::packets::InventoryItem {
+            type1: 0, object_id: 101, item_id: 2369, count: 1, type2: 0, custom_type1: 0, equipped: true, body_part: 0x80, enchant: 0, custom_type2: 0,
+        }];
+        let mut hud = MobileHud::default();
+        hud.panel = Panel::Inventory;
+        hud.picked = Some(Picked::Item(101));
+        assert!(tap_button(&mut hud, &world, vec2(2400.0, 1080.0), "Tirar"), "no Tirar button drawn");
+        assert!(
+            hud.pending.iter().any(|o| matches!(o, HudOut::Net(NetCommand::UseItem { object_id: 101, .. }))),
+            "Tirar sent nothing: {:?}",
+            hud.pending.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn hud_draws_shapes_on_a_phone_sized_screen() {
         let ctx = egui::Context::default();
@@ -2877,9 +2984,10 @@ mod preview {
         if std::env::var("HUD_PREVIEW_EDIT").is_ok() {
             hud.layout_path = Some(std::env::temp_dir().join("hud_preview_layout.json"));
             hud.start_editing();
-            hud.layout.profile_mut().set(Elem::Slot(3), Place { dx: -60.0, dy: -20.0, scale: 1.3, alpha: 0.8 });
-            hud.layout.profile_mut().set(Elem::Slot(9), Place { dx: -250.0, dy: 30.0, scale: 1.0, alpha: 1.0 });
-            hud.layout.profile_mut().set(Elem::Chat, Place { dx: 0.0, dy: -40.0, scale: 0.9, alpha: 1.0 });
+            hud.layout.profile_mut().set(Elem::Slot(3), Place { dx: -60.0, dy: -20.0, scale: 1.3, alpha: 0.8, hidden: false });
+            hud.layout.profile_mut().set(Elem::Slot(9), Place { dx: -250.0, dy: 30.0, scale: 1.0, alpha: 1.0, hidden: false });
+            hud.layout.profile_mut().set(Elem::Radar, Place { hidden: true, ..Place::default() });
+            hud.layout.profile_mut().set(Elem::Chat, Place { dx: 0.0, dy: -40.0, scale: 0.9, alpha: 1.0, hidden: false });
             hud.editor.as_mut().unwrap().selected = Some(Elem::Slot(3));
         }
         let mut textures = HashMap::new();

@@ -67,14 +67,10 @@ pub struct HudInfo<'a> {
 pub fn hud(ctx: &Context, view: &WorldView, world: &World, info: &HudInfo, mode: HudMode) -> bool {
     match mode {
         HudMode::Hidden => false,
+        // On a phone the debug line is clutter over the game: it stays off.
+        HudMode::Collapsed if cfg!(any(target_os = "ios", target_os = "android")) => false,
         HudMode::Collapsed => {
-            // On a phone the corner belongs to the minimap and the menu: the line goes to the
-            // top centre, under the target.
-            let (align, offset) = if cfg!(any(target_os = "ios", target_os = "android")) {
-                (Align2::CENTER_TOP, [0.0, ctx.content_rect().height() * 0.14])
-            } else {
-                (Align2::RIGHT_TOP, [-HUD_MARGIN, HUD_MARGIN])
-            };
+            let (align, offset) = (Align2::RIGHT_TOP, [-HUD_MARGIN, HUD_MARGIN]);
             Area::new(Id::new("hud")).anchor(align, offset).show(ctx, |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.add(Label::new(RichText::new(format!("fps {:.0}  versão {}  H: mais", info.fps, crate::app::version())).monospace()).extend());

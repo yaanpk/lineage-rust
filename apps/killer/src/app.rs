@@ -3444,6 +3444,15 @@ impl App {
         if released {
             self.dragging = false;
         }
+        // While the phone HUD's text box is open, every key is text for it: not a hotkey, not
+        // the hidden PC interface's chat, not movement.
+        if self.mobile_hud.wants_keyboard() && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)) {
+            if let Some(stage) = self.stage.as_mut() {
+                let _ = stage.egui.state.on_window_event(&stage.window, &event);
+            }
+            self.moves = Movement::default();
+            return;
+        }
         let action = self.game_ui_event(&event);
         self.run_ui_commands();
         match action {
