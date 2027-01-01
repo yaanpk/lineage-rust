@@ -147,6 +147,9 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     let text = format!("{tables:?}");
     let named = package_tokens(&text);
     println!("tabelas: {} nomes de pacote", named.len());
+    if named.len() < 50 {
+        return Err(format!("as tabelas do cliente não carregaram (só {} nomes); confira se a pasta tem system_en ou system com os .dat do Classic", named.len()));
+    }
     for name in named {
         queue.push_back((name, "tabelas".into()));
     }

@@ -954,6 +954,18 @@ fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {
 /// `root/name`, matching the folder name without regard to case: Windows copies keep
 /// `Maps` or `System`, and Android storage is case-sensitive.
 pub fn child_dir(root: &Path, name: &str) -> PathBuf {
+    // A PC client keeps its data in `system_en` (or another language) when no `system` exists.
+    if name.eq_ignore_ascii_case("system") && !killer_platform::is_dir(&root.join(name)) {
+        let found = fs::read_dir(root).ok().and_then(|entries| {
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| killer_platform::is_dir(p)).collect();
+            dirs.sort();
+            let named = |want: &str| dirs.iter().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(want))).cloned();
+            named("system").or_else(|| named("system_en")).or_else(|| dirs.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("system_"))).cloned())
+        });
+        if let Some(dir) = found {
+            return dir;
+        }
+    }
     fs::read_dir(root)
         .ok()
         .and_then(|entries| {
