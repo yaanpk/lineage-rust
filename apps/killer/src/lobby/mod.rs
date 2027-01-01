@@ -254,14 +254,18 @@ pub fn load_lobby(
         Vec::new()
     });
     lap("tabelas do lobby");
-    let lobby_name = lobby_map(client.chronicle());
-    let path = match client.level_path(lobby_name) {
+    // Classic names it lobby.unr; some clients ship it as Lobby01.unr (with the same cameras).
+    let found = client.level_path(lobby_map(client.chronicle())).or_else(|first| client.level_path("Lobby01").map_err(|_| first));
+    let path = match found {
         Ok(path) => path,
         Err(e) => {
             send_part(tx, Err(e.to_string()));
             return;
         }
     };
+    let lobby_stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_else(|| LOBBY_MAP.to_string());
+    let lobby_name = lobby_stem.as_str();
+    log::info!("lobby: {}", path.display());
     let raw = match std::fs::read(&path) {
         Ok(raw) => raw,
         Err(e) => {
