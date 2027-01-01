@@ -50,7 +50,7 @@ pub enum AssetError {
 
 pub const ITEM_ICON_LOAD_FAILED: &str = "NWindow.BlackTexture";
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct DatTables {
     pub npcgrp: NpcTable,
     pub rotation_rates: crate::pawn_rotation::RotationRates,

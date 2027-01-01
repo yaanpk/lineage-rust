@@ -1243,3 +1243,18 @@ mod collision_tests {
         );
     }
 }
+
+/// The packages a package file pulls objects from (its top-level imports), read from the
+/// index alone. `None` when the file cannot be read as a package.
+pub fn package_imports(path: &Path) -> Option<Vec<String>> {
+    let package = load(path)?.package;
+    let mut names: Vec<String> = package
+        .imports()
+        .iter()
+        .filter(|import| import.outer == ObjectRef::Null)
+        .map(|import| package.name(import.name).to_string())
+        .collect();
+    names.sort_unstable_by_key(|name| name.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Some(names)
+}

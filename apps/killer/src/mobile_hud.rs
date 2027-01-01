@@ -117,6 +117,7 @@ pub struct MobileHud {
     pub(crate) captured: std::collections::HashSet<u64>,
     pub pending: Vec<HudOut>,
     inv_filter: usize,
+    inv_sorted: bool,
     ctrl: bool,
     shift: bool,
     chat_tab: usize,
@@ -209,6 +210,7 @@ impl Default for MobileHud {
             captured: Default::default(),
             pending: Vec::new(),
             inv_filter: 0,
+            inv_sorted: true,
             ctrl: false,
             shift: false,
             chat_tab: 0,
@@ -544,6 +546,15 @@ impl MobileHud {
             p.text(c + vec2(r * 0.72, -r * 0.72), Align2::CENTER_CENTER, "N", FontId::proportional(9.0), Color32::from_rgb(235, 70, 60));
             let coords = format!("{:.0}, {:.0}", me.position.x, me.position.y);
             outlined_text(p, pos2(c.x, c.y + r + 9.0), Align2::CENTER_CENTER, &coords, 8.5);
+            let (pvp, pk) = (view.world.social.pvp_kills, view.world.social.pk_kills);
+            if pvp > 0 || pk > 0 {
+                let line = format!("PvP {pvp}  ·  PK {pk}");
+                let at = pos2(c.x, c.y + r + 20.0);
+                for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+                    p.text(at + d, Align2::CENTER_CENTER, &line, FontId::proportional(8.5), Color32::BLACK);
+                }
+                p.text(at, Align2::CENTER_CENTER, line, FontId::proportional(8.5), if pk > 0 { Color32::from_rgb(255, 110, 90) } else { Color32::from_rgb(200, 150, 255) });
+            }
             for (glyph, at, id) in [(Glyph::Plus, c + vec2(-r * 0.78, -r * 0.74), "m_zoom_in"), (Glyph::Minus, c + vec2(-r * 0.78, r * 0.74), "m_zoom_out")] {
                 let button = Rect::from_center_size(at, vec2(18.0, 18.0));
                 let response = ui.interact(button, egui::Id::new(id), Sense::click());
@@ -2691,6 +2702,11 @@ mod preview {
             item(107, 1864, 300, 5, false, 0),
             item(108, 1869, 45, 5, false, 0),
             item(109, 112, 1, 2, false, 0),
+            item(110, 6364, 1, 0, false, 16),
+            item(111, 81, 1, 0, false, 7),
+            item(112, 78, 1, 0, false, 0),
+            item(113, 2400, 1, 1, false, 3),
+            item(114, 1463, 65_000, 5, false, 0),
         ];
         world.windows.learnable = Some(l2_net::game::packets::AcquireSkillList {
             mode: 0,

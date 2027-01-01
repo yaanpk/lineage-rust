@@ -489,7 +489,8 @@ pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapo
         names.read(&mut r)?; // effect
         r.u8()?; // random damage
         let weapon_type = u32::from(r.u8()?);
-        r.skip(4)?; // crystal type, mp consume, soulshots, spiritshots
+        let crystal = i32::from(r.u8()?);
+        r.skip(3)?; // mp consume, soulshots, spiritshots
         let curvature = u32::from(r.u16()?);
         r.u8()?;
         let hero_weapon = i32::from(r.u8()?);
@@ -517,7 +518,7 @@ pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapo
             textures,
             weapon_type,
             attributes_cc: [0; 3],
-            attributes_dc: [0; 10],
+            attributes_dc: [crystal, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             curvature,
             sub_mesh_skipped: false,
             crest_texture: 0,
@@ -575,7 +576,8 @@ pub fn read_armorgrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::armorg
         let equip_sound = names.read(&mut r)?;
         r.u32()?;
         r.u8()?;
-        r.skip(2)?; // armor type, crystal type
+        r.u8()?; // armor type
+        let crystal = i32::from(r.u8()?);
         r.skip(4)?; // mp bonus, hide mask
         r.skip(3)?; // underwear parts, full armor enchant effect
         icons.push(icon(&head, crate::itemicons::ItemKind::Armor));
@@ -589,7 +591,7 @@ pub fn read_armorgrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::armorg
             npc_meshes,
             npc_textures,
             damage_effect,
-            attributes_58c: [0; 6],
+            attributes_58c: [0, crystal, 0, 0, 0, 0],
             crystallizable: head.crystallizable,
         });
     }

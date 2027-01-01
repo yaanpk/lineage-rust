@@ -187,8 +187,19 @@ impl MobileHud {
             _ => true,
         };
         // Worn items show on the doll, not in the bag, as on the PC.
-        let items: Vec<l2_net::game::packets::InventoryItem> =
+        let mut items: Vec<l2_net::game::packets::InventoryItem> =
             all.iter().filter(|i| i.item_id != ADENA_ID && !worn_ids.contains(&i.object_id) && wanted(i, self.inv_filter)).cloned().collect();
+        if self.inv_sorted {
+            // Gear first, best grade first; then quest items, then the rest by name.
+            let kind = |i: &l2_net::game::packets::InventoryItem| match i.type2 {
+                0..=2 => 0,
+                5 if is_consumable(view.tables, i.item_id) => 1,
+                3 => 3,
+                _ => 2,
+            };
+            items.sort_by_cached_key(|i| (kind(i), -item_grade(view.tables, i.item_id), -i32::from(i.enchant), item_name(view.tables, i.item_id), i.object_id));
+        }
+        let mut sorted = self.inv_sorted;
         let icons: Vec<Option<egui::TextureId>> = items.iter().map(|i| self.icon(item_icon_name(view.tables, i.item_id))).collect();
         let worn_icons: Vec<Option<egui::TextureId>> = worn.iter().map(|w| w.as_ref().and_then(|i| self.icon(item_icon_name(view.tables, i.item_id)))).collect();
         let tab_icons: Vec<Option<egui::TextureId>> = TABS.iter().map(|t| t.1.and_then(|n| self.icon(Some(n.to_string())))).collect();
@@ -268,6 +279,7 @@ impl MobileHud {
                         if item.enchant > 0 {
                             outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.0);
                         }
+                        grade_badge(p, rect, item_grade(view.tables, item.item_id));
                         if picked.as_ref().is_some_and(|i| i.object_id == item.object_id) {
                             p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.5, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
                         }
@@ -301,6 +313,7 @@ impl MobileHud {
                     if item.enchant > 0 {
                         outlined_text(p, rect.left_top() + vec2(3.0, 1.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.5);
                     }
+                    grade_badge(p, rect, item_grade(view.tables, item.item_id));
                     if item.equipped {
                         let badge = Rect::from_min_size(rect.right_top() + vec2(-13.0, 2.0), vec2(11.0, 11.0));
                         p.rect_filled(badge, CornerRadius::same(2), Color32::from_rgb(200, 150, 40));
@@ -335,14 +348,20 @@ impl MobileHud {
                     ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 let weight = if stats.max_load > 0 { (stats.load as f32 / stats.max_load as f32).clamp(0.0, 1.0) } else { 0.0 };
-                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 4.0).clamp(80.0, 220.0), 16.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 88.0).clamp(60.0, 220.0), 16.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 20, 20));
                 let color = if weight >= 0.8 { Color32::from_rgb(200, 60, 40) } else if weight >= 0.5 { Color32::from_rgb(210, 160, 40) } else { Color32::from_rgb(200, 170, 60) };
                 p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * weight, rect.height())), CornerRadius::same(2), color);
                 p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(10.5), Color32::WHITE);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if text_button(ui, "Organizar", vec2(76.0, 24.0), sorted, PANEL) {
+                        sorted = !sorted;
+                    }
+                });
             });
         });
+        self.inv_sorted = sorted;
         if tab != self.inv_filter {
             self.inv_filter = tab;
         }
@@ -1487,6 +1506,28 @@ fn is_material(tables: Option<&DatTables>, item_id: i32) -> bool {
 /// scrolls, elixirs, bolts…). Anything else that is not a material goes to "Outros".
 fn is_consumable(tables: Option<&DatTables>, item_id: i32) -> bool {
     tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_some_and(|item| matches!(item.family, 1..=5 | 19..=21 | 23..=40))
+}
+
+/// Crystal grade: 0 none, 1 D … 5 S (Classic has no R).
+fn item_grade(tables: Option<&DatTables>, item_id: i32) -> i32 {
+    tables.and_then(|t| t.item_grade(item_id as u32)).unwrap_or(0).clamp(0, 5)
+}
+
+/// The grade letter in the icon's bottom-left corner, in the grade's colour.
+fn grade_badge(p: &egui::Painter, rect: Rect, grade: i32) {
+    let (letter, color) = match grade {
+        1 => ("D", Color32::from_rgb(120, 200, 110)),
+        2 => ("C", Color32::from_rgb(90, 170, 230)),
+        3 => ("B", Color32::from_rgb(200, 120, 230)),
+        4 => ("A", Color32::from_rgb(240, 90, 80)),
+        5 => ("S", Color32::from_rgb(255, 200, 60)),
+        _ => return,
+    };
+    let at = rect.left_bottom() + vec2(3.0, -1.0);
+    for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+        p.text(at + d, Align2::LEFT_BOTTOM, letter, FontId::proportional(10.0), Color32::BLACK);
+    }
+    p.text(at, Align2::LEFT_BOTTOM, letter, FontId::proportional(10.0), color);
 }
 
 fn compact_count(count: i32) -> String {

@@ -1,0 +1,13 @@
+[package]
+name = "l2pack"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+killer-assets = { path = "../../crates/killer-assets" }
+l2-catalog = { path = "../../crates/l2-catalog" }
+l2-dat = { path = "../../crates/l2-dat" }
+sha2 = "=0.11.1"
+serde_json = "1"

@@ -1,0 +1,30 @@
+name: l2pack
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [classic-286]
+    paths: ["apps/l2pack/**", "crates/l2-catalog/**", "crates/killer-assets/**", "crates/l2-dat/**", ".github/workflows/l2pack.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar
+        run: cargo build --release -p l2pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: l2pack
+          path: target/release/l2pack.exe
+      - name: Publicar no ramo tools
+        shell: bash
+        run: |
+          mkdir -p /tmp/pub && cp target/release/l2pack.exe /tmp/pub/ && cd /tmp/pub
+          git init -q -b tools && git add l2pack.exe
+          git -c user.name=ci -c user.email=ci@local commit -q -m "l2pack de ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" tools
