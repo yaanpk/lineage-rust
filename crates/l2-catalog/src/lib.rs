@@ -4,6 +4,7 @@
 //! the file when it is asked for, so no package is ever held whole.
 
 mod fade;
+pub mod sparse;
 pub mod heightmap;
 pub mod l2_color_stage;
 mod material;
@@ -63,6 +64,8 @@ struct Loaded {
     window: Option<Window>,
     /// The decrypted file, kept only when it has no `window`.
     whole: Option<Vec<u8>>,
+    /// A slim package (`sparse`): only some ranges kept, at their original offsets.
+    sparse: Option<sparse::SparseIndex>,
     package: Package,
     /// Lower-case `Group.Name` and bare `Name` to export index.
     objects: HashMap<String, usize>,
@@ -536,7 +539,11 @@ impl Catalog {
     fn export(&mut self, name: &str, index: usize) -> Option<Found<'_>> {
         let loaded = self.packages.get_mut(name)?.as_mut()?;
         let export = loaded.package.exports().get(index)?;
-        if let Some(window) = loaded.window {
+        sparse::note(&loaded.path, index);
+        if let Some(slim) = &loaded.sparse {
+            self.scratch.resize(export.serial_size, 0);
+            slim.read_at(&loaded.path, export.serial_offset as u64, &mut self.scratch).ok()?;
+        } else if let Some(window) = loaded.window {
             read_export(&loaded.path, window, export, &mut self.scratch).ok()?;
         } else if loaded.whole.is_none() {
             loaded.whole = Some(l2_crypto::decrypt_owned(fs::read(&loaded.path).ok()?, &loaded.path).ok()?);
@@ -836,6 +843,12 @@ fn read_index(path: &Path, mut file: File, window: Window) -> Option<Package> {
 fn load(path: &Path) -> Option<Loaded> {
     let mut file = File::open(path).ok()?;
     killer_platform::deferred_io::want_edges(&file);
+    if sparse::is_sparse(path) {
+        let index = sparse::SparseIndex::read(&mut file).ok()?;
+        let len = index.payload_len as usize;
+        let package = Package::read(BufReader::new(sparse::SparseReader { file, index: index.clone(), position: 0 }), len).ok()?;
+        return Some(finish_load(path, None, None, Some(index), package));
+    }
     let mut header = [0; 28];
     let count = usize::try_from(file.metadata().ok()?.len().min(header.len() as u64)).ok()?;
     file.read_exact(&mut header[..count]).ok()?;
@@ -847,6 +860,10 @@ fn load(path: &Path) -> Option<Loaded> {
             (Package::parse(&file).ok()?, Some(file))
         }
     };
+    Some(finish_load(path, window, whole, None, package))
+}
+
+fn finish_load(path: &Path, window: Option<Window>, whole: Option<Vec<u8>>, sparse: Option<sparse::SparseIndex>, package: Package) -> Loaded {
     let mut objects = HashMap::new();
     for index in 0..package.exports().len() {
         let object_path = package.object_path(ObjectRef::Export(index)).to_lowercase();
@@ -856,7 +873,7 @@ fn load(path: &Path) -> Option<Loaded> {
     for (index, export) in package.exports().iter().enumerate() {
         objects.entry(package.name(export.name).to_lowercase()).or_insert(index);
     }
-    Some(Loaded { path: path.to_path_buf(), window, whole, package, objects })
+    Loaded { path: path.to_path_buf(), window, whole, sparse, package, objects }
 }
 
 #[cfg(test)]
@@ -1257,4 +1274,18 @@ pub fn package_imports(path: &Path) -> Option<Vec<String>> {
     names.sort_unstable_by_key(|name| name.to_lowercase());
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     Some(names)
+}
+
+/// Every object a package takes from other packages: (class name, `Package.Group.Name`).
+pub fn package_import_paths(path: &Path) -> Option<Vec<(String, String)>> {
+    let package = load(path)?.package;
+    Some(
+        package
+            .imports()
+            .iter()
+            .enumerate()
+            .filter(|(_, import)| import.outer != ObjectRef::Null)
+            .map(|(index, import)| (package.name(import.class_name).to_string(), package.object_path(ObjectRef::Import(index))))
+            .collect(),
+    )
 }

@@ -4,12 +4,12 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-fn walk(dir: &Path, out: &mut BTreeSet<String>) {
+fn walk(dir: &Path, out: &mut BTreeSet<String>, objects: &mut BTreeSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            walk(&path, out);
+            walk(&path, out, objects);
         } else if path.extension().is_some_and(|e| e == "rs") {
             println!("cargo:rerun-if-changed={}", path.display());
             let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -23,6 +23,9 @@ fn walk(dir: &Path, out: &mut BTreeSet<String>) {
                     && rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
                 if ok {
                     out.insert(package.to_lowercase());
+                    if literal.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+                        objects.insert(literal.to_string());
+                    }
                 }
             }
         }
@@ -32,10 +35,12 @@ fn walk(dir: &Path, out: &mut BTreeSet<String>) {
 fn main() {
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut names = BTreeSet::new();
+    let mut objects = BTreeSet::new();
     for dir in ["../killer/src", "../../crates/killer-assets/src"] {
-        walk(&manifest.join(dir), &mut names);
+        walk(&manifest.join(dir), &mut names, &mut objects);
     }
+    let object_list: Vec<String> = objects.iter().map(|n| format!("{n:?}")).collect();
     let list: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("code_packages.rs");
-    std::fs::write(out, format!("pub const CODE_PACKAGES: &[&str] = &[{}];\n", list.join(", "))).unwrap();
+    std::fs::write(out, format!("pub const CODE_PACKAGES: &[&str] = &[{}];\npub const CODE_OBJECTS: &[&str] = &[{}];\n", list.join(", "), object_list.join(", "))).unwrap();
 }

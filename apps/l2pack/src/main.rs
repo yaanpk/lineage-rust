@@ -43,6 +43,10 @@ const SYSTEM_EXTENSIONS: [&str; 7] = ["dat", "int", "ini", "xdat", "gly", "htm",
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 5 && args[1] == "--check" {
+        check(Path::new(&args[2]), Path::new(&args[3]), &args[4..]);
+        return;
+    }
     if args.len() < 3 {
         eprintln!("uso: l2pack <pasta do cliente completo> <pasta de saída>");
         std::process::exit(2);
@@ -51,6 +55,63 @@ fn main() {
         eprintln!("erro: {error}");
         std::process::exit(1);
     }
+}
+
+/// Builds the same maps from the full client and from the slim copy and compares scenes and
+/// every texture they draw with.
+fn check(full: &Path, slim: &Path, tiles: &[String]) {
+    l2_dat::set_classic_protocol(286);
+    let mut a = killer_assets::client::Client::open(full).expect("cliente completo");
+    let mut b = killer_assets::client::Client::open(slim).expect("cópia");
+    let oa = killer_assets::options::ClientOptions::load(&mut a).expect("opções");
+    let ob = killer_assets::options::ClientOptions::load(&mut b).expect("opções");
+    for tile in tiles {
+        let la = a.load_level(tile).expect("mapa");
+        let lb = b.load_level(tile).expect("mapa");
+        let sa = killer_assets::scene::build_scene_with(&mut a, &la.level, &oa, killer_assets::scene::Neighbours::default());
+        let sb = killer_assets::scene::build_scene_with(&mut b, &lb.level, &ob, killer_assets::scene::Neighbours::default());
+        let equal = format!("{sa:?}") == format!("{sb:?}");
+        println!("{tile}: cena igual = {equal} ({} desenhos)", sa.draws.len());
+        if !equal {
+            let parts = [
+                ("draws", sa.draws == sb.draws), ("moving", sa.moving == sb.moving), ("emitters", sa.emitters == sb.emitters),
+                ("lightmaps", sa.lightmaps == sb.lightmaps), ("sky", sa.sky_bodies == sb.sky_bodies), ("projectors", sa.projectors == sb.projectors),
+                ("lights", sa.lights == sb.lights), ("coronas", sa.coronas == sb.coronas), ("flares", sa.flares == sb.flares), ("zones", sa.zones == sb.zones),
+            ];
+            println!("  diferente em: {:?}", parts.iter().filter(|p| !p.1).map(|p| p.0).collect::<Vec<_>>());
+            if sa.draws.len() == sb.draws.len() {
+                for (i, (x, y)) in sa.draws.iter().zip(&sb.draws).enumerate() {
+                    if x != y { println!("  desenho {i}: material igual {} vértices iguais {}", x.material == y.material, x.vertices == y.vertices); break; }
+                }
+            } else {
+                println!("  desenhos: {} vs {}", sa.draws.len(), sb.draws.len());
+            }
+        }
+        let (mut same, mut differ) = (0, 0);
+        for path in scene_textures(&sa) {
+            let ta = a.catalog().texture_raw(&path).map(|t| t.mips.iter().map(|m| m.data.len()).sum::<usize>());
+            let tb = b.catalog().texture_raw(&path).map(|t| t.mips.iter().map(|m| m.data.len()).sum::<usize>());
+            if ta == tb { same += 1 } else { differ += 1; println!("  textura diferente: {path} {ta:?} {tb:?}") }
+        }
+        println!("  texturas iguais {same}, diferentes {differ}");
+    }
+    // Models named by the tables.
+    let tables = a.tables().expect("tabelas");
+    let names = object_tokens(&format!("{tables:?}"));
+    let (mut same, mut differ, mut meshes) = (0, 0, 0);
+    for path in names {
+        if !a.catalog().object_class(&path).is_some_and(|c| c.eq_ignore_ascii_case("SkeletalMesh")) {
+            continue;
+        }
+        meshes += 1;
+        let ma = a.catalog().try_skeletal_mesh(&path).ok();
+        let mb = b.catalog().try_skeletal_mesh(&path).ok();
+        let anim_a = ma.as_ref().and_then(|m| m.animation.clone()).and_then(|an| a.catalog().mesh_animation(&an)).map(|x| format!("{x:?}").len());
+        let anim_b = mb.as_ref().and_then(|m| m.animation.clone()).and_then(|an| b.catalog().mesh_animation(&an)).map(|x| format!("{x:?}").len());
+        let ok = ma.as_ref().map(|m| m.mesh.vertices.len()) == mb.as_ref().map(|m| m.mesh.vertices.len()) && anim_a == anim_b;
+        if ok { same += 1 } else { differ += 1; if differ < 10 { println!("  modelo diferente: {path}") } }
+    }
+    println!("modelos das tabelas: {meshes}, iguais {same}, diferentes {differ}");
 }
 
 fn child(root: &Path, name: &str) -> Option<PathBuf> {
@@ -100,6 +161,101 @@ fn package_tokens(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// Full `Package.Group.Name` tokens in a text.
+fn object_tokens(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut i = 0;
+    while i < bytes.len() {
+        if word(bytes[i]) && (i == 0 || !(word(bytes[i - 1]) || bytes[i - 1] == b'.')) {
+            let start = i;
+            let mut dots = 0;
+            loop {
+                while i < bytes.len() && word(bytes[i]) {
+                    i += 1;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'.' && word(bytes[i + 1]) {
+                    dots += 1;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let token = &text[start..i];
+            let first = token.split('.').next().unwrap_or("");
+            if dots > 0 && !first.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                out.insert(token.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Loads `path` the way the app does, then everything it names (materials, textures,
+/// animation), so the recording sees every export the app would read.
+fn walk(client: &mut killer_assets::client::Client, path: &str, seen: &mut BTreeSet<String>) {
+    if !seen.insert(path.to_lowercase()) {
+        return;
+    }
+    let Some(class) = client.catalog().object_class(path) else { return };
+    let mut next: Vec<String> = Vec::new();
+    match class.to_ascii_lowercase().as_str() {
+        "staticmesh" => {
+            if let Some(mesh) = client.catalog().static_mesh(path) {
+                next.extend(mesh.materials.into_iter().flatten());
+                next.extend(mesh.lod_meshes.into_iter().flatten());
+            }
+        }
+        "skeletalmesh" => {
+            if let Ok(mesh) = client.catalog().try_skeletal_mesh(path) {
+                next.extend(mesh.animation);
+                next.extend(mesh.materials.into_iter().flatten());
+                next.extend(mesh.textures.into_iter().flatten());
+            }
+        }
+        "vertexmesh" | "lodmesh" => {
+            if let Some(mesh) = client.catalog().vertex_mesh(path) {
+                next.extend(mesh.textures.into_iter().flatten());
+            }
+        }
+        "meshanimation" => {
+            client.catalog().mesh_animation(path);
+        }
+        "sound" => {
+            client.sound(path);
+        }
+        "texture" => {
+            client.catalog().texture_raw(path);
+        }
+        _ => {
+            if let Some(material) = client.catalog().material(path) {
+                next.extend(object_tokens(&format!("{material:?}")));
+            }
+            client.catalog().texture_raw(path);
+        }
+    }
+    for path in next {
+        walk(client, &path, seen);
+    }
+}
+
+/// Every object the scene's materials, emitters, sky and lights name.
+fn scene_textures(scene: &killer_assets::scene::Scene) -> BTreeSet<String> {
+    let mut text = String::new();
+    let draws = scene.draws.iter().chain(scene.moving.iter().flat_map(|m| m.draws.iter().chain(m.grades.iter().flatten())));
+    for draw in draws {
+        text.push_str(&format!("{:?} {:?}\n", draw.material, draw.mask));
+    }
+    for emitter in &scene.emitters {
+        text.push_str(&format!("{:?}\n", emitter.definition));
+    }
+    text.push_str(&format!("{:?} {:?} {:?} {:?}", scene.sky_bodies, scene.flares, scene.coronas, scene.projectors.len()));
+    object_tokens(&text)
+}
+
 struct Pack {
     root: PathBuf,
     packages: HashMap<String, PathBuf>,
@@ -146,6 +302,8 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     let tables = client.tables().map_err(|e| e.to_string())?;
     let text = format!("{tables:?}");
     let named = package_tokens(&text);
+    let mut objects: BTreeSet<String> = object_tokens(&text);
+    objects.extend(CODE_OBJECTS.iter().map(|s| s.to_string()));
     println!("tabelas: {} nomes de pacote", named.len());
     if named.len() < 50 {
         return Err(format!("as tabelas do cliente não carregaram (só {} nomes); confira se a pasta tem system_en ou system com os .dat do Classic", named.len()));
@@ -162,6 +320,7 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
             } else {
                 String::from_utf8_lossy(&raw).into_owned()
             };
+            objects.extend(object_tokens(&text));
             for name in package_tokens(&text) {
                 queue.push_back((name, format!("{}", path.file_name().unwrap_or_default().to_string_lossy())));
             }
@@ -224,18 +383,79 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
         }
     }
 
+    // Trace: load what the app loads and note every export read.
+    println!("lendo o que o app usa dentro de cada pacote…");
+    l2_catalog::sparse::start_recording();
+    let options = match killer_assets::options::ClientOptions::load(&mut client) {
+        Ok(options) => Some(options),
+        Err(error) => {
+            eprintln!("  opções do cliente não carregaram ({error}); mapas só pelos imports");
+            None
+        }
+    };
+    let mut visited = BTreeSet::new();
+    let mut tile_list = Vec::new();
+    for x in TILES_X {
+        for y in TILES_Y {
+            tile_list.push(format!("{x}_{y}"));
+        }
+    }
+    tile_list.extend(EXTRA_MAPS.iter().map(|m| m.to_string()));
+    for (n, tile) in tile_list.iter().enumerate() {
+        let Ok(map) = client.level_path(tile) else { continue };
+        let started = std::time::Instant::now();
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match (client.load_level(tile), options.as_ref()) {
+                (Ok(level), Some(options)) => {
+                    let scene = killer_assets::scene::build_scene_with(&mut client, &level.level, options, killer_assets::scene::Neighbours::default());
+                    // The renderer reads the textures later; walk them now.
+                    for path in scene_textures(&scene) {
+                        walk(&mut client, &path, &mut visited);
+                    }
+                }
+                (Err(error), _) => eprintln!("  mapa {tile}: {error}"),
+                _ => {}
+            }
+        }));
+        for (_, path) in l2_catalog::package_import_paths(&map).unwrap_or_default() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| walk(&mut client, &path, &mut visited)));
+        }
+        println!("  mapa {tile} ({}/{}): {:.1}s{}", n + 1, tile_list.len(), started.elapsed().as_secs_f32(), if built.is_err() { " (cena falhou)" } else { "" });
+    }
+    println!("  {} nomes das tabelas e do código…", objects.len());
+    for path in &objects {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| walk(&mut client, path, &mut visited)));
+    }
+    let used = l2_catalog::sparse::take_recording();
+    let used: HashMap<String, BTreeSet<usize>> = used.into_iter().map(|(p, set)| (p.to_string_lossy().to_lowercase(), set)).collect();
+
     // Copy, hash, report.
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut manifest = Vec::new();
     let mut report = String::new();
     let mut total = 0u64;
+    let mut original_total = 0u64;
     let mut by_folder: BTreeMap<String, u64> = BTreeMap::new();
     for (relative, (source, why)) in &pack.files {
         let target = out.join(relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let size = copy_hashed(source, &target)?;
+        let package = relative.extension().is_some_and(|e| ["utx", "usx", "ukx", "uax"].iter().any(|w| e.eq_ignore_ascii_case(w)));
+        let original = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
+        let size = if package && original > SLIM_ABOVE {
+            let keep = used.get(&source.to_string_lossy().to_lowercase()).cloned().unwrap_or_default();
+            match l2_catalog::sparse::write_slim(source, &keep, &target) {
+                Ok(_) => hash_file(&target)?,
+                Err(error) => {
+                    eprintln!("  {}: não deu para enxugar ({error}); vai inteiro", relative.display());
+                    copy_hashed(source, &target)?
+                }
+            }
+        } else {
+            copy_hashed(source, &target)?
+        };
+        original_total += original;
         let sha = size.1;
         let size = size.0;
         total += size;
@@ -246,7 +466,7 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
         manifest.push(serde_json::json!({ "path": path, "size": size, "sha256": sha }));
     }
     fs::write(out.join("manifest.json"), serde_json::to_vec(&serde_json::json!({ "files": manifest })).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut head = format!("total: {} arquivos, {:.1} MB\n", pack.files.len(), total as f64 / 1e6);
+    let mut head = format!("total: {} arquivos, {:.1} MB (antes de enxugar: {:.1} MB)\n", pack.files.len(), total as f64 / 1e6, original_total as f64 / 1e6);
     for (folder, size) in &by_folder {
         head.push_str(&format!("  {folder}: {:.1} MB\n", *size as f64 / 1e6));
     }
@@ -254,6 +474,25 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     fs::write(out.join("l2pack.txt"), head.clone() + &report).map_err(|e| e.to_string())?;
     print!("{head}");
     Ok(())
+}
+
+/// Packages above this size keep only the objects the app reads.
+const SLIM_ABOVE: u64 = 512 * 1024;
+
+fn hash_file(path: &Path) -> Result<(u64, String), String> {
+    let mut input = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = input.read(&mut buffer).map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+        size += n as u64;
+    }
+    Ok((size, hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 /// Copies `from` to `to` and returns (size, sha256 hex). Skips the copy when `to` already has
