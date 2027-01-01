@@ -322,24 +322,28 @@ impl MobileHud {
         if self.layout.auto_pages == 0 { 1 } else { self.layout.auto_pages }
     }
 
-    /// Tells the server which shortcuts the auto-hunt uses: every skill on the chosen pages, in
-    /// slot order, on when `on`, off otherwise.
+    /// Tells the server which shortcuts the auto-hunt uses: every skill the wheel shows on the
+    /// chosen pages, in slot order, when `on`. Every other skill shortcut is switched off first,
+    /// so nothing the wheel hides (the server's default Self Heal sits in slot 11) or that an
+    /// earlier session left on keeps being cast.
     pub(super) fn send_auto_shortcuts(&mut self, view: &MobileView, on: bool) {
         if l2_dat::classic_protocol().is_none() {
             return;
         }
         let pages = self.auto_pages();
-        let mut slots: Vec<i32> = view
+        let mut slots: Vec<(i32, bool)> = view
             .world
             .shortcuts
             .iter()
             .filter(|s| matches!(s.kind, ShortcutKind::Skill { .. }))
-            .filter(|s| (0..16).any(|page| pages & (1 << page) != 0 && s.slot / 12 == page))
-            .map(|s| s.slot)
+            .map(|s| {
+                let chosen = on && pages & (1 << (s.slot / 12)) != 0 && ((s.slot % 12) as usize) < WHEEL_SLOTS;
+                (s.slot, chosen)
+            })
             .collect();
-        slots.sort_unstable();
-        for slot in slots {
-            self.pending.push(HudOut::Net(NetCommand::ActivateAutoShortcut { slot: slot as i16, active: on }));
+        slots.sort_unstable_by_key(|&(slot, chosen)| (chosen, slot));
+        for (slot, chosen) in slots {
+            self.pending.push(HudOut::Net(NetCommand::ActivateAutoShortcut { slot: slot as i16, active: chosen }));
         }
     }
 
