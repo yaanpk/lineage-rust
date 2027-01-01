@@ -118,6 +118,10 @@ pub struct MobileHud {
     pub entered: bool,
     /// The character is in combat stance this frame (no quitting then).
     fighting: bool,
+    /// The number pad open for a shop amount: (0 exchange, 1 buy list), the item, digits.
+    keypad: Option<(u8, i32, String)>,
+    /// A purchase waiting for OK: what it says, and what it sends.
+    buy_confirm: Option<(String, NetCommand)>,
     /// Track each finger independently until it ends or is cancelled.
     pub(crate) captured: std::collections::HashSet<u64>,
     pub pending: Vec<HudOut>,
@@ -218,6 +222,8 @@ impl Default for MobileHud {
             chat_focus_tries: 0,
             entered: false,
             fighting: false,
+            keypad: None,
+            buy_confirm: None,
             captured: Default::default(),
             pending: Vec::new(),
             inv_filter: 0,
@@ -424,6 +430,8 @@ impl MobileHud {
         self.draw_toast(ctx, page);
         self.death_window(ctx, view, page);
         self.quit_confirmation(ctx, page);
+        self.shop_keypad(ctx, page);
+        self.buy_confirmation(ctx, page);
         self.slot_menu_popup(ctx, page);
         if self.editor.is_some() {
             self.edit_overlay(ctx, page);
@@ -507,7 +515,7 @@ impl MobileHud {
         let zoom = egui::emath::TSTransform::from_scaling(kw);
         let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground || l.order == egui::Order::Tooltip).collect());
         for layer in layers {
-            let own = ["m_chat_input", "m_death", "m_slot_menu", "m_quit", "m_editor"].iter().any(|name| layer.id == egui::Id::new(*name))
+            let own = ["m_chat_input", "m_death", "m_slot_menu", "m_quit", "m_editor", "m_keypad", "m_buyconfirm"].iter().any(|name| layer.id == egui::Id::new(*name))
                 || Elem::all().iter().any(|e| layer.id == egui::Id::new(("m_edit", e.key().as_str())));
             if !own {
                 ctx.set_transform_layer(layer, zoom);

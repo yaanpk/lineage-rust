@@ -669,9 +669,9 @@ impl MobileHud {
                                 amount = (amount + delta).max(1);
                             }
                         }
-                        let (rect, _) = ui.allocate_exact_size(vec2(48.0, 32.0), Sense::hover());
-                        ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, amount.to_string(), FontId::proportional(14.0), Color32::WHITE);
+                        if amount_box(ui, amount, vec2(64.0, 32.0)) {
+                            self.keypad = Some((0, offer.entry_id, String::new()));
+                        }
                         for (label, delta) in [("+", 1), ("+10", 10)] {
                             if text_button(ui, label, vec2(33.0, 32.0), false, PANEL) {
                                 amount = (amount + delta).min(99_999);
@@ -697,7 +697,10 @@ impl MobileHud {
         self.shop_amount = amount;
         if buy && let Some(offer) = picked {
             let amount = if offer.stackable != 0 { amount } else { 1 };
-            self.pending.push(HudOut::Net(NetCommand::MultiSellChoose { list_id: shop.list_id, entry_id: offer.entry_id, amount }));
+            let name = offer.products.iter().flatten().next().map(|p| item_name(view.tables, p.item_id)).unwrap_or_default();
+            let cost: Vec<String> = offer.ingredients.iter().map(|i| format!("{} {}", group_digits((i64::from(i.count) * i64::from(amount)).min(i64::from(i32::MAX)) as i32), item_name(view.tables, i.item_id))).collect();
+            let text = format!("Comprar {} × {}?\nCusta: {}", group_digits(amount), short(&name, 40), short(&cost.join(", "), 60));
+            self.buy_confirm = Some((text, NetCommand::MultiSellChoose { list_id: shop.list_id, entry_id: offer.entry_id, amount }));
         }
         if closed {
             self.panel = Panel::None;
@@ -798,7 +801,9 @@ impl MobileHud {
                                     count = (count + delta).min(99_999);
                                 }
                             }
-                            ui.label(egui::RichText::new(group_digits(count)).size(13.0).color(Color32::WHITE));
+                            if amount_box(ui, count, vec2(64.0, 30.0)) {
+                                self.keypad = Some((1, id, String::new()));
+                            }
                             if text_button(ui, "−", vec2(34.0, 30.0), false, PANEL) {
                                 count = (count - 1).max(0);
                             }
@@ -834,8 +839,10 @@ impl MobileHud {
             picked = None;
         }
         if ok && !cart.is_empty() {
-            self.pending.push(HudOut::Net(NetCommand::BuyItems { list_id: shop.list_id, orders: std::mem::take(&mut cart) }));
-            picked = None;
+            let items: usize = cart.len();
+            let price = if total == 0 { "grátis".to_string() } else { format!("{} adena", group_digits(total.min(i64::from(i32::MAX)) as i32)) };
+            let what = if items == 1 { format!("{} × {}", group_digits(cart[0].1), short(&item_name(view.tables, cart[0].0), 40)) } else { format!("{items} itens") };
+            self.buy_confirm = Some((format!("Comprar {what}?\nPreço: {price}"), NetCommand::BuyItems { list_id: shop.list_id, orders: cart.clone() }));
         }
         self.buy_cart = cart;
         self.shop_pick = picked;
@@ -1736,5 +1743,106 @@ mod tests {
         assert_eq!(compact_count(250_000), "250k");
         assert_eq!(group_digits(1_234_567), "1.234.567");
         assert_eq!(strip_desc("Sits down.\\nStands up."), "Sits down. Stands up.");
+    }
+}
+
+/// A tappable amount: the number in a box that opens the number pad.
+fn amount_box(ui: &mut egui::Ui, amount: i32, size: Vec2) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, GOLD), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, group_digits(amount), FontId::proportional(14.0), Color32::WHITE);
+    response.clicked()
+}
+
+impl MobileHud {
+    /// The number pad for typing a shop amount.
+    pub(super) fn shop_keypad(&mut self, ctx: &egui::Context, screen: Rect) {
+        let Some((kind, item, mut digits)) = self.keypad.take() else { return };
+        let size = vec2(250.0, 300.0);
+        let mut done: Option<bool> = None;
+        egui::Area::new(egui::Id::new("m_keypad")).fixed_pos(screen.center() - size / 2.0).order(egui::Order::Tooltip).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(14, 12, 10, 248));
+            gold_outline(p, rect);
+            p.text(pos2(rect.center().x, rect.top() + 16.0), Align2::CENTER_CENTER, "Quantidade", FontId::proportional(13.0), GOLD);
+            let display = Rect::from_min_size(rect.min + vec2(14.0, 30.0), vec2(size.x - 28.0, 36.0));
+            p.rect(display, CornerRadius::same(3), Color32::from_rgb(6, 6, 6), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+            p.text(display.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, if digits.is_empty() { "0" } else { digits.as_str() }, FontId::proportional(20.0), Color32::WHITE);
+            let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"];
+            let (w, h) = ((size.x - 28.0 - 16.0) / 3.0, 44.0);
+            for (i, key) in keys.iter().enumerate() {
+                let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+                let button = Rect::from_min_size(pos2(display.left() + col * (w + 8.0), display.bottom() + 10.0 + row * (h + 8.0)), vec2(w, h));
+                let response = ui.interact(button, egui::Id::new(("m_keypad", i)), Sense::click());
+                let fill = match *key { "OK" => Color32::from_rgb(40, 90, 55), "⌫" => Color32::from_rgb(90, 40, 30), _ => Color32::from_rgb(34, 30, 24) };
+                ui.painter().rect(button, CornerRadius::same(4), if response.is_pointer_button_down_on() { Color32::from_rgb(80, 64, 36) } else { fill }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, *key, FontId::proportional(17.0), Color32::WHITE);
+                if response.clicked() {
+                    match *key {
+                        "OK" => done = Some(true),
+                        "⌫" => {
+                            digits.pop();
+                        }
+                        digit if digits.len() < 5 => digits.push_str(digit),
+                        _ => {}
+                    }
+                }
+            }
+            let cancel = Rect::from_min_size(pos2(rect.right() - 30.0, rect.top() + 4.0), vec2(26.0, 24.0));
+            if ui.interact(cancel, egui::Id::new("m_keypad_x"), Sense::click()).clicked() {
+                done = Some(false);
+            }
+            ui.painter().text(cancel.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(14.0), Color32::from_gray(200));
+        });
+        match done {
+            Some(true) => {
+                let value = digits.parse::<i32>().unwrap_or(0).clamp(1, 99_999);
+                if kind == 0 {
+                    if self.shop_pick == Some(item) {
+                        self.shop_amount = value;
+                    }
+                } else if let Some(entry) = self.buy_cart.iter_mut().find(|c| c.0 == item) {
+                    entry.1 = value;
+                }
+            }
+            Some(false) => {}
+            None => self.keypad = Some((kind, item, digits)),
+        }
+    }
+
+    /// "Comprar …? OK / Cancelar" before a shop purchase goes out.
+    pub(super) fn buy_confirmation(&mut self, ctx: &egui::Context, screen: Rect) {
+        let Some((text, command)) = self.buy_confirm.take() else { return };
+        let size = vec2(340.0, 150.0);
+        let mut answer: Option<bool> = None;
+        egui::Area::new(egui::Id::new("m_buyconfirm")).fixed_pos(screen.center() - size / 2.0).order(egui::Order::Tooltip).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(14, 12, 10, 248));
+            gold_outline(ui.painter(), rect);
+            let galley = ui.painter().layout(text.clone(), FontId::proportional(14.0), Color32::from_rgb(240, 230, 210), size.x - 30.0);
+            ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 18.0), galley, Color32::WHITE);
+            let ok = Rect::from_min_size(pos2(rect.left() + 24.0, rect.bottom() - 52.0), vec2(130.0, 38.0));
+            let cancel = Rect::from_min_size(pos2(rect.right() - 154.0, rect.bottom() - 52.0), vec2(130.0, 38.0));
+            for (button, label, fill, yes) in [(ok, "OK", Color32::from_rgb(40, 90, 55), true), (cancel, "Cancelar", Color32::from_rgb(34, 28, 20), false)] {
+                let response = ui.interact(button, egui::Id::new(("m_buyconfirm", yes)), Sense::click());
+                ui.painter().rect(button, CornerRadius::same(4), if response.is_pointer_button_down_on() { Color32::from_rgb(80, 64, 36) } else { fill }, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::WHITE);
+                if response.clicked() {
+                    answer = Some(yes);
+                }
+            }
+        });
+        match answer {
+            Some(true) => {
+                if matches!(command, NetCommand::BuyItems { .. }) {
+                    self.buy_cart.clear();
+                    self.shop_pick = None;
+                }
+                self.pending.push(HudOut::Net(command));
+            }
+            Some(false) => {}
+            None => self.buy_confirm = Some((text, command)),
+        }
     }
 }
