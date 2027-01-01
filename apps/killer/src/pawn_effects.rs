@@ -5,6 +5,9 @@ use killer_render::skinned::{CharacterId, CharacterInstance};
 use killer_world::World;
 use std::collections::HashMap;
 
+/// The longest a loose (world-placed) effect lives.
+const LOOSE_LIFE: std::time::Duration = std::time::Duration::from_secs(4);
+
 #[derive(Default)]
 pub struct Effects {
     weapons: HashMap<(i32, usize), (AppearanceKey, EffectId)>,
@@ -12,6 +15,8 @@ pub struct Effects {
     spawned: HashMap<u64, TransientSpawn>,
     respawn: Vec<TransientSpawn>,
     loose: Vec<EffectId>,
+    /// When each loose effect was placed: looping hit sparks never finish on their own.
+    loose_born: HashMap<EffectId, std::time::Instant>,
     camera: Vec<EffectId>,
     viewer: Option<(glam::Vec3, [i32; 3], u8)>,
     pub assets: HashMap<String, Option<EmitterAsset>>,
@@ -467,6 +472,7 @@ impl Effects {
         }
         self.spawned.clear();
         for id in self.loose.drain(..) {renderer.remove_effect(id);}
+        self.loose_born.clear();
         if let Some(id) = self.quest_arrow.take() {renderer.remove_effect(id);}
         self.assets.clear();
         self.bank=TextureBank::new();
@@ -642,10 +648,16 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
         renderer.place_effect(id, EffectPlacement { location: spawn.location, rotation: spawn.rotation, zone: spawn.zone, visible: true });
         transients.loose.push(id);
     }
-    transients.loose.retain(|id| {
-        let finished = renderer.effect_finished(*id);
+    let now = std::time::Instant::now();
+    let Effects { loose, loose_born, .. } = transients;
+    loose.retain(|id| {
+        // A hit spark left where a monster was struck: some loop and would burst there for
+        // ever, so none outlives LOOSE_LIFE.
+        let born = *loose_born.entry(*id).or_insert(now);
+        let finished = renderer.effect_finished(*id) || now.duration_since(born) > LOOSE_LIFE;
         if finished {
             renderer.remove_effect(*id);
+            loose_born.remove(id);
         }
         !finished
     });
