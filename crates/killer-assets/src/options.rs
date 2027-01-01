@@ -4,6 +4,9 @@ use std::collections::HashMap;
 pub const L2_INI_RENDER: &str = include_str!("l2.ini.render.txt");
 pub const ENV_INT_FIXTURE: &str = include_str!("env.int.txt");
 
+/// The enchant glow of a Classic client, whose env.int has no `[EnchantEffect]`.
+const CLASSIC_ENCHANT_EFFECT: &str = "\n[EnchantEffect]\nCubeTexName=LineageEffectsTextures.Etc.Enchant_Aura001_Shader01\nHeroWeaponTex=LineageEffectsTextures.Hero.Hero_Aura001_Shader01\nEnchantMeshShow=4\nEnchantEffectShow=7\nEnchant0=(R1=0,G1=0,B1=0,R2=0,G2=0,B2=0,Opacity=0,Num=0)\nEnchant1=(R1=0,G1=0,B1=0,R2=0,G2=0,B2=0,Opacity=0,Num=0)\nEnchant2=(R1=0,G1=0,B1=0,R2=0,G2=0,B2=0,Opacity=0,Num=0)\nEnchant3=(R1=0,G1=0,B1=0,R2=0,G2=0,B2=0,Opacity=0,Num=0)\nEnchant4=(R1=50,G1=70,B1=190,R2=30,G2=50,B2=170,Opacity=1,Num=0)\nEnchant5=(R1=60,G1=85,B1=215,R2=40,G2=65,B2=195,Opacity=1,Num=0)\nEnchant6=(R1=70,G1=100,B1=240,R2=50,G2=80,B2=220,Opacity=1,Num=0)\nEnchant7=(R1=80,G1=120,B1=255,R2=60,G2=100,B2=245,Opacity=0.6,Num=3)\nEnchant8=(R1=90,G1=135,B1=255,R2=70,G2=115,B2=255,Opacity=0.7,Num=4)\nEnchant9=(R1=100,G1=150,B1=255,R2=80,G2=130,B2=255,Opacity=0.85,Num=5.5)\nEnchant10=(R1=110,G1=170,B1=255,R2=90,G2=150,B2=255,Opacity=1,Num=6.5)\nEnchant11=(R1=118,G1=180,B1=255,R2=98,G2=160,B2=255,Opacity=1,Num=6.5)\nEnchant12=(R1=126,G1=190,B1=255,R2=106,G2=170,B2=255,Opacity=1,Num=6.5)\nEnchant13=(R1=134,G1=200,B1=255,R2=114,G2=180,B2=255,Opacity=1,Num=6.5)\nEnchant14=(R1=142,G1=210,B1=255,R2=122,G2=190,B2=255,Opacity=1,Num=6.5)\nEnchant15=(R1=150,G1=220,B1=255,R2=130,G2=200,B2=255,Opacity=1,Num=6.5)\nEnchant16=(R1=200,G1=120,B1=120,R2=180,G2=110,B2=110,Opacity=1,Num=6.5)\nEnchant17=(R1=205,G1=90,B1=90,R2=185,G2=80,B2=80,Opacity=1,Num=6.5)\nEnchant18=(R1=210,G1=60,B1=60,R2=190,G2=50,B2=50,Opacity=1,Num=6.5)\nEnchant19=(R1=215,G1=30,B1=30,R2=193,G2=20,B2=20,Opacity=1,Num=6.5)\nEnchant20=(R1=255,G1=0,B1=0,R2=195,G2=0,B2=0,Opacity=1,Num=6.5)\nEnchant=(R1=255,G1=102,B1=0,R2=255,G2=102,B2=0,Opacity=1,Num=6.5)\n";
+
 const RANGE_MIN: f32 = 1.0;
 const RANGE_MAX: f32 = 16.0;
 const RANGE_UNITS: f32 = 2048.0;
@@ -80,7 +83,12 @@ impl ClientOptions {
     pub fn load(client: &mut Client) -> Result<Self, AssetError> {
         let option_ini = client.read_system_text("option.ini")?;
         let l2_ini = client.read_system_text("l2.ini").unwrap_or_else(|_| L2_INI_RENDER.to_owned());
-        let env_int = client.read_system_text("env.int")?;
+        let mut env_int = client.read_system_text("env.int")?;
+        if !env_int.to_ascii_lowercase().contains("[enchanteffect]") {
+            // Classic clients keep no enchant glow table in env.int: use the PC look, blue that
+            // grows brighter up to +10 and beyond, red from +16, orange from +21.
+            env_int.push_str(CLASSIC_ENCHANT_EFFECT);
+        }
         Ok(Self::parse(&option_ini, &l2_ini, &env_int))
     }
 
