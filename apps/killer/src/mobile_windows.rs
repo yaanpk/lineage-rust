@@ -222,52 +222,54 @@ impl MobileHud {
         let big = screen.width() > 900.0;
         let size = Self::status_size(screen);
         let closed = Self::framed_window_sized(ctx, "m_win_inventory", "Inventário", screen, size.x.max(if big { 640.0 } else { 520.0 }), (screen.height() - 30.0).max(size.y), |ui| {
-            let width = ui.available_width();
-            // Slots sized to the window: at least 7 across, never tiny.
+            // Left: what is worn, in the PC doll's places. Right: the bag and its bar.
+            let full = ui.available_rect_before_wrap();
             let gap = 4.0;
-            let cell = ((width + gap) / 10.0 - gap).clamp(40.0, 52.0);
-            // What is worn: the doll's places in a strip, with the client's empty-slot art.
-            let doll_cols = 10usize;
-            let doll_cell = ((width + gap) / doll_cols as f32 - gap).clamp(32.0, 42.0);
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            for row in 0..PAPERDOLL.len().div_ceil(doll_cols) {
-                ui.horizontal(|ui| {
-                    for k in row * doll_cols..((row + 1) * doll_cols).min(PAPERDOLL.len()) {
-                        let (rect, response) = ui.allocate_exact_size(vec2(doll_cell, doll_cell), Sense::click());
-                        let p = ui.painter();
-                        match (PAPERDOLL[k].art, slot_art, &worn[k]) {
-                            (_, _, Some(_)) => {
-                                p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
-                            }
-                            (Some((u, v)), Some(art), None) => {
-                                p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
-                            }
-                            _ => {
-                                p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(24, 22, 20));
-                            }
-                        }
-                        if let Some(item) = &worn[k] {
-                            if let Some(texture) = worn_icons[k] {
-                                p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                            }
-                            if item.enchant > 0 {
-                                outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 10.0);
-                            }
-                            grade_badge(p, rect, item_grade(view.tables, item.item_id));
-                            let on = picked.as_ref().is_some_and(|i| i.object_id == item.object_id);
-                            p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(150, 120, 60)) }, egui::StrokeKind::Inside);
-                            if response.clicked() {
-                                tapped = Some(item.object_id);
-                            }
-                        }
+            let doll_w = (full.width() * 0.36).min(full.height() * PAPERDOLL_W / PAPERDOLL_H);
+            let doll_rect = Rect::from_min_size(full.min, vec2(doll_w, full.height()));
+            let scale = (doll_w / PAPERDOLL_W).min(full.height() / PAPERDOLL_H);
+            let doll = Rect::from_min_size(doll_rect.min, vec2(PAPERDOLL_W, PAPERDOLL_H) * scale);
+            ui.painter().rect(doll_rect, CornerRadius::same(4), Color32::from_rgb(18, 16, 14), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+            for (k, place) in PAPERDOLL.iter().enumerate() {
+                let rect = Rect::from_min_size(doll.min + vec2(place.at.0, place.at.1) * scale, vec2(36.0, 36.0) * scale);
+                let response = ui.interact(rect, egui::Id::new(("m_doll", k)), Sense::click());
+                let p = ui.painter();
+                match (place.art, slot_art, &worn[k]) {
+                    (_, _, Some(_)) => {
+                        p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
                     }
-                });
+                    (Some((u, v)), Some(art), None) => {
+                        p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
+                    }
+                    _ => {
+                        p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(28, 26, 22));
+                    }
+                }
+                if let Some(item) = &worn[k] {
+                    if let Some(texture) = worn_icons[k] {
+                        p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if item.enchant > 0 {
+                        outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 10.0);
+                    }
+                    grade_badge(p, rect, item_grade(view.tables, item.item_id));
+                    let on = picked.as_ref().is_some_and(|i| i.object_id == item.object_id);
+                    p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(150, 120, 60)) }, egui::StrokeKind::Inside);
+                    if response.clicked() {
+                        tapped = Some(item.object_id);
+                    }
+                }
             }
-            ui.add_space(2.0);
+            let right = Rect::from_min_max(pos2(doll_rect.right() + 8.0, full.top()), full.max);
+            let mut column = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
+            let ui = &mut column;
+            let width = ui.available_width();
+            let cell = ((width + gap) / 7.0 - gap).clamp(40.0, 52.0);
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
             // Tabs, count and the sort switch.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                let tab_width = ((ui.available_width() - 150.0) / TABS.len() as f32).max(30.0);
+                let tab_width = ((ui.available_width() - 140.0) / TABS.len() as f32).max(28.0);
                 for (i, (label, _)) in TABS.iter().enumerate() {
                     let (rect, response) = ui.allocate_exact_size(vec2(tab_width, 30.0), Sense::click());
                     let on = tab == i;
@@ -375,26 +377,6 @@ impl MobileHud {
             ui.add(egui::Separator::default().spacing(4.0));
             ui.horizontal(|ui| {
                 ui.set_height(32.0);
-                if let Some(texture) = adena_icon {
-                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                let (rect, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
-                ui.painter().rect(rect, CornerRadius::same(2), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, Color32::from_rgb(70, 62, 48)), egui::StrokeKind::Inside);
-                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(13.0), Color32::WHITE);
-                ui.add_space(8.0);
-                if let Some(texture) = weight_icon {
-                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                let weight = if stats.max_load > 0 { (stats.load as f32 / stats.max_load as f32).clamp(0.0, 1.0) } else { 0.0 };
-                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 52.0).clamp(60.0, 240.0), 18.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 20, 20));
-                let color = if weight >= 0.8 { Color32::from_rgb(200, 60, 40) } else if weight >= 0.5 { Color32::from_rgb(210, 160, 40) } else { Color32::from_rgb(200, 170, 60) };
-                p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * weight, rect.height())), CornerRadius::same(2), color);
-                p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(11.0), Color32::WHITE);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The bin: destroys the picked item, after asking.
                     let (rect, response) = ui.allocate_exact_size(vec2(40.0, 32.0), Sense::click());
                     let p = ui.painter();
@@ -412,7 +394,27 @@ impl MobileHud {
                     {
                         trash = Some((item.object_id, 1));
                     }
-                });
+                ui.label(egui::RichText::new("Lixeira").size(11.0).color(Color32::from_gray(170)));
+                ui.add_space(10.0);
+                if let Some(texture) = adena_icon {
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
+                ui.painter().rect(rect, CornerRadius::same(2), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, Color32::from_rgb(70, 62, 48)), egui::StrokeKind::Inside);
+                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(13.0), Color32::WHITE);
+                ui.add_space(8.0);
+                if let Some(texture) = weight_icon {
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let weight = if stats.max_load > 0 { (stats.load as f32 / stats.max_load as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 4.0).clamp(60.0, 240.0), 18.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 20, 20));
+                let color = if weight >= 0.8 { Color32::from_rgb(200, 60, 40) } else if weight >= 0.5 { Color32::from_rgb(210, 160, 40) } else { Color32::from_rgb(200, 170, 60) };
+                p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * weight, rect.height())), CornerRadius::same(2), color);
+                p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(11.0), Color32::WHITE);
             });
         });
         self.inv_sorted = sorted;
@@ -1538,8 +1540,10 @@ const ADENA_ID: i32 = 57;
 
 /// One place on the doll: where it is drawn (in the slot art's pixels, the gap above the
 /// bottom row closed), the art cell with its ghost icon, and the body parts it takes.
+const PAPERDOLL_W: f32 = 220.0;
+const PAPERDOLL_H: f32 = 352.0;
+
 struct DollPlace {
-    #[allow(dead_code)]
     at: (f32, f32),
     art: Option<(f32, f32)>,
     parts: &'static [u32],
