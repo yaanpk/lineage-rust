@@ -116,6 +116,8 @@ pub struct MobileHud {
     chat_focus_tries: u8,
     /// The world was shown since entering: later loads (teleports) stay black, as on the PC.
     pub entered: bool,
+    /// The character is in combat stance this frame (no quitting then).
+    fighting: bool,
     /// Track each finger independently until it ends or is cancelled.
     pub(crate) captured: std::collections::HashSet<u64>,
     pub pending: Vec<HudOut>,
@@ -215,6 +217,7 @@ impl Default for MobileHud {
             chat_focus: false,
             chat_focus_tries: 0,
             entered: false,
+            fighting: false,
             captured: Default::default(),
             pending: Vec::new(),
             inv_filter: 0,
@@ -391,6 +394,7 @@ impl MobileHud {
 
     pub fn paint(&mut self, ctx: &egui::Context, view: &MobileView) {
         self.entered = true;
+        self.fighting = in_battle(view.world);
         self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(view.client_root.to_path_buf())).poll(ctx);
         self.loading_pick = None;
         let screen = ctx.content_rect();
@@ -2846,7 +2850,9 @@ impl MobileHud {
                 ui.painter().text(button.center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::WHITE);
                 if response.clicked() {
                     self.confirm_quit = false;
-                    if id == "m_quit_ok" {
+                    if id == "m_quit_ok" && self.fighting {
+                        self.toast(ui.ctx(), "Você não pode sair durante a batalha.");
+                    } else if id == "m_quit_ok" {
                         self.pending.push(HudOut::Quit);
                     }
                 }
@@ -3032,6 +3038,12 @@ pub fn nearest(world: &World, wanted: impl Fn(&Entity) -> bool) -> Option<i32> {
         .filter(|e| e.object_id != me.object_id && e.position.distance(me.position) <= NEAREST_RANGE && wanted(e))
         .min_by(|a, b| a.position.distance_squared(me.position).total_cmp(&b.position.distance_squared(me.position)))
         .map(|e| e.object_id)
+}
+
+/// Whether the character is in combat stance (the server's AutoAttackStart, which lasts until
+/// some seconds after the last blow given or taken).
+pub fn in_battle(world: &World) -> bool {
+    world.me.as_ref().and_then(|me| world.entity(me.object_id)).is_some_and(|e| e.in_combat)
 }
 
 /// The nearest living attackable NPC that isn't the current target, so repeated taps cycle.

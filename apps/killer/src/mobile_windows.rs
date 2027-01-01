@@ -1460,6 +1460,11 @@ impl MobileHud {
             }
             Some(3) => self.open_panel(Panel::Petition),
             Some(4) => self.open_panel(Panel::Options),
+            Some(5 | 6) if self.fighting => {
+                // As on the PC: no leaving while fighting.
+                self.toast(ctx, "Você não pode sair durante a batalha.");
+                self.panel = Panel::None;
+            }
             Some(5) => {
                 self.pending.push(HudOut::Net(NetCommand::Restart));
                 self.panel = Panel::None;
