@@ -194,6 +194,10 @@ pub struct HudLayout {
     /// How fast dragging turns the camera, in percent; 0 means the default 100.
     #[serde(default)]
     pub camera_speed: u16,
+    /// How the character walks: 0 tapping the ground and the joystick, 1 the joystick only,
+    /// 2 tapping only (no joystick).
+    #[serde(default)]
+    pub walk_mode: u8,
     /// Shortcut pages whose skills the auto-hunt uses, one bit per page; 0 means page 1.
     #[serde(default)]
     pub auto_pages: u16,

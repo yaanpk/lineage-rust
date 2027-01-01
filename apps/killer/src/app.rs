@@ -1654,6 +1654,10 @@ impl App {
             }
             return;
         }
+        if cfg!(any(target_os = "ios", target_os = "android")) && self.mobile_hud.tap_move_off() {
+            // "Andar só pelo joystick": a tap on the ground does nothing.
+            return;
+        }
         if !input::ground_click_allowed(&self.world, self.moves.forward || self.moves.back, shift) {
             return;
         }
@@ -4657,7 +4661,12 @@ impl ApplicationHandler for App {
                             return;
                         }
                         // The phone HUD draws its own attack / target / pick-up buttons.
-                        self.joystick.handle(touch, screen, scale)
+                        if self.mobile_hud.joystick_off() {
+                            self.joystick.reset();
+                            vec![touch]
+                        } else {
+                            self.joystick.handle(touch, screen, scale)
+                        }
                     }
                     _ => {
                         self.joystick.reset();

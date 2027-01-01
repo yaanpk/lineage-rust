@@ -1481,6 +1481,11 @@ impl MobileHud {
         let graphics = format!("Gráficos: {}", super::graphics_label(self.layout.graphics));
         let speed = format!("Câmera: {:.0}%", self.camera_sensitivity() * 100.0);
         let pages = self.auto_pages().count_ones();
+        let walk = match self.layout.walk_mode {
+            1 => "Modo de andar: só joystick",
+            2 => "Modo de andar: só toque na tela",
+            _ => "Modo de andar: toque na tela + joystick",
+        };
         let auto = if pages == 1 { "Auto usa: página 1".to_string() } else { format!("Auto usa: páginas 1 a {pages}") };
         let closed = Self::framed_window(ctx, "m_win_options", "Opções", screen, |ui| {
             let entries = [
@@ -1490,6 +1495,7 @@ impl MobileHud {
                 (graphics.as_str(), "toque: baixa · média · alta".to_string()),
                 (speed.as_str(), "toque: giro ao arrastar o dedo".to_string()),
                 (auto.as_str(), "skills que o Auto usa, na ordem dos atalhos".to_string()),
+                (walk, "toque: troca entre toque + joystick, só toque e só joystick".to_string()),
             ];
             // One entry per row keeps the descriptions legible at Status width.
             let column = ui.available_width();
@@ -1511,8 +1517,18 @@ impl MobileHud {
         match chosen {
             Some(0) => self.start_editing(),
             Some(1) => self.toggle_lock(),
-            Some(choice @ 2..=5) => {
+            Some(choice @ 2..=6) => {
                 match choice {
+                    6 => {
+                        // Toque + joystick → só toque → só joystick → …
+                        self.layout.walk_mode = match self.layout.walk_mode { 0 => 2, 2 => 1, _ => 0 };
+                        let text = match self.layout.walk_mode {
+                            1 => "Agora você anda só pelo joystick",
+                            2 => "Agora você anda só tocando no chão",
+                            _ => "Agora você anda tocando no chão ou pelo joystick",
+                        };
+                        self.toast(ctx, text);
+                    }
                     5 => {
                         // 1 → 1–2 → 1–3 → 1–4 → 1–5 → 1.
                         let n = self.auto_pages().count_ones() % 5 + 1;

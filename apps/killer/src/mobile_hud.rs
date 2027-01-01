@@ -317,6 +317,16 @@ impl MobileHud {
         }
     }
 
+    /// Whether walking by tapping the ground is switched off (joystick only).
+    pub fn tap_move_off(&self) -> bool {
+        self.layout.walk_mode == 1
+    }
+
+    /// Whether the joystick is switched off (walking by tapping only).
+    pub fn joystick_off(&self) -> bool {
+        self.layout.walk_mode == 2
+    }
+
     /// The pages the auto-hunt uses (page 1 when none is set).
     pub(super) fn auto_pages(&self) -> u16 {
         if self.layout.auto_pages == 0 { 1 } else { self.layout.auto_pages }
@@ -1654,6 +1664,18 @@ impl MobileHud {
                             ui.label(egui::RichText::new("Toque numa parte do HUD para escolher; arraste para mover.").size(13.0).color(Color32::from_gray(190)));
                         }
                     }
+                    // How the character walks: tapping the ground and the joystick, or the
+                    // joystick alone (so a missed tap on a monster never walks off).
+                    ui.add(egui::Separator::default().spacing(4.0));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Modo de andar:").size(12.0).color(Color32::from_gray(190)));
+                        for (mode, label, w) in [(0u8, "Toque + joystick", 130.0), (2, "Só toque", 80.0), (1, "Só joystick", 95.0)] {
+                            if text_button(ui, label, vec2(w, 26.0), self.layout.walk_mode == mode, Color32::from_rgb(40, 60, 90)) {
+                                self.layout.walk_mode = mode;
+                                editor.confirm_exit = false;
+                            }
+                        }
+                    });
                     // What was taken off: a tap puts it back where it was.
                     let hidden: Vec<Elem> = Elem::all().into_iter().filter(|e| self.layout.place(*e).hidden).collect();
                     if !hidden.is_empty() {
@@ -3016,7 +3038,14 @@ pub fn nearest(world: &World, wanted: impl Fn(&Entity) -> bool) -> Option<i32> {
 pub fn next_target(world: &World) -> Option<i32> {
     let current = world.target;
     // Never the current target again: a second Action on it would attack.
-    nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, .. }) && !e.dead && Some(e.object_id) != current)
+    nearest(world, |e| matches!(e.kind, EntityKind::Npc { attackable: true, npc_id, .. } if hunted_npc(npc_id)) && !e.dead && Some(e.object_id) != current)
+}
+
+/// Whether the target button may pick this NPC: monsters only. Servers often flag town NPCs
+/// as attackable too, so the id decides: monsters sit in 18000–29999, town and custom NPCs
+/// from 30000 up; raid and grand bosses (25xxx, 29xxx) are left for the player to pick.
+fn hunted_npc(npc_id: i32) -> bool {
+    (18000..30000).contains(&npc_id) && !(25000..26000).contains(&npc_id) && !(29000..30000).contains(&npc_id)
 }
 
 #[cfg(test)]
