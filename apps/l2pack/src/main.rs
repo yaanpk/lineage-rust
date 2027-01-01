@@ -89,9 +89,19 @@ fn check(full: &Path, slim: &Path, tiles: &[String]) {
         }
         let (mut same, mut differ) = (0, 0);
         for path in scene_textures(&sa) {
-            let ta = a.catalog().texture_raw(&path).map(|t| t.mips.iter().map(|m| m.data.len()).sum::<usize>());
-            let tb = b.catalog().texture_raw(&path).map(|t| t.mips.iter().map(|m| m.data.len()).sum::<usize>());
-            if ta == tb { same += 1 } else { differ += 1; println!("  textura diferente: {path} {ta:?} {tb:?}") }
+            // The copy may drop the top mip: then its first mip is the original's second.
+            let ta = a.catalog().texture_raw(&path);
+            let tb = b.catalog().texture_raw(&path);
+            let ok = match (&ta, &tb) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    let tail = |t: &l2_catalog::RawTexture, skip: usize| t.mips.iter().skip(skip).map(|m| m.data.clone()).collect::<Vec<_>>();
+                    let halved = x.mips.len() == 1 && y.mips.len() == 1 && y.mips[0].width * 2 == x.mips[0].width && y.mips[0].height * 2 == x.mips[0].height;
+                    tail(x, 0) == tail(y, 0) || tail(x, 1) == tail(y, 0) || halved
+                }
+                _ => false,
+            };
+            if ok { same += 1 } else { differ += 1; println!("  textura diferente: {path} {:?} {:?}", ta.map(|t| t.mips.len()), tb.map(|t| t.mips.len())) }
         }
         println!("  texturas iguais {same}, diferentes {differ}");
     }
@@ -427,6 +437,7 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| walk(&mut client, path, &mut visited)));
     }
     let used = l2_catalog::sparse::take_recording();
+    let data: HashMap<String, BTreeSet<usize>> = l2_catalog::sparse::take_data().into_iter().map(|(p, set)| (p.to_string_lossy().to_lowercase(), set)).collect();
     let used: HashMap<String, BTreeSet<usize>> = used.into_iter().map(|(p, set)| (p.to_string_lossy().to_lowercase(), set)).collect();
 
     // Copy, hash, report.
@@ -445,7 +456,10 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
         let original = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
         let size = if package && original > SLIM_ABOVE {
             let keep = used.get(&source.to_string_lossy().to_lowercase()).cloned().unwrap_or_default();
-            match l2_catalog::sparse::write_slim(source, &keep, &target) {
+            let stem = source.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let shrink = !KEEP_FULL_RESOLUTION.iter().any(|prefix| stem.starts_with(prefix));
+            let as_data = data.get(&source.to_string_lossy().to_lowercase()).cloned().unwrap_or_default();
+            match l2_catalog::sparse::write_slim(source, &keep, &as_data, &target, shrink) {
                 Ok(_) => hash_file(&target)?,
                 Err(error) => {
                     eprintln!("  {}: não deu para enxugar ({error}); vai inteiro", relative.display());
@@ -475,6 +489,11 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     print!("{head}");
     Ok(())
 }
+
+/// Packages whose textures keep every mip: the interface, icons, fonts and the world map are
+/// drawn pixel for pixel.
+const KEEP_FULL_RESOLUTION: [&str; 14] =
+    ["l2ui", "icon", "branchicon", "br_l2icon", "branchsys", "br_branchsys", "l2_skilltime", "l2worldmap", "l2zonename", "l2font", "uwindowfonts", "town_map", "l2_radarmap", "logbg"];
 
 /// Packages above this size keep only the objects the app reads.
 const SLIM_ABOVE: u64 = 512 * 1024;

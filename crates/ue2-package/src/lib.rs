@@ -233,6 +233,14 @@ impl Package {
         &self.imports
     }
 
+    /// For slim packages whose copy of an export is shorter than the original (textures kept
+    /// without their top mip).
+    pub fn set_serial_size(&mut self, index: usize, size: usize) {
+        if let Some(export) = self.exports.get_mut(index) {
+            export.serial_size = size;
+        }
+    }
+
     pub fn exports(&self) -> &[Export] {
         &self.exports
     }

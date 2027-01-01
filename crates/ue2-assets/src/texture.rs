@@ -62,6 +62,69 @@ pub fn read_texture<'a>(package: &'a Package, file: impl Into<ue2_core::ByteWind
     Ok(Texture { format, palette, mips })
 }
 
+/// The texture export rewritten without its `drop` largest mips: same properties and L2 block,
+/// a shorter mip array whose skip offsets still count from the export's own offset. `None` when
+/// the texture has too few mips or is not a plain mip-mapped texture.
+pub fn without_top_mips(package: &Package, object: &[u8], export: &Export, drop: usize) -> Option<(Vec<u8>, TextureFormat, u32)> {
+    let window = ue2_core::ByteWindow { data: object, base: export.serial_offset };
+    let object = object_bytes(window, export).ok()?;
+    let mut reader = object.reader();
+    let properties = read_properties(&mut reader, package).ok()?;
+    let format = TextureFormat::from_byte(find(&properties, "Format").and_then(Property::byte).unwrap_or(0)).ok()?;
+    let start = (reader.pos()..object.base + object.data.len()).find(|&start| mips_at(object, start).is_ok())?;
+    let mips = mips_at(object, start).ok()?;
+    // Without a mip chain: a half-size copy, encoded again.
+    let halved: Vec<(u32, u32, Vec<u8>)>;
+    let kept: Vec<Mip<'_>> = if mips.len() > drop {
+        mips[drop..].to_vec()
+    } else if mips.len() == 1 && drop == 1 && matches!(format, TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5) {
+        let top = &mips[0];
+        let rgba = decode_rgba(format, top, None).ok()?;
+        let (small, w, h) = crate::bc_encode::halve(&rgba, top.width as usize, top.height as usize);
+        let blocks = crate::bc_encode::encode(format, &small, w, h)?;
+        halved = vec![(w as u32, h as u32, blocks)];
+        halved.iter().map(|(w, h, data)| Mip { width: *w, height: *h, data }).collect()
+    } else {
+        return None;
+    };
+    let mut out = object.data[..start - object.base].to_vec();
+    write_compact(&mut out, kept.len() as i32);
+    for mip in &kept {
+        let skip_at = out.len();
+        out.extend_from_slice(&[0; 4]);
+        write_compact(&mut out, mip.data.len() as i32);
+        out.extend_from_slice(mip.data);
+        let skip_to = (object.base + out.len()) as u32;
+        out[skip_at..skip_at + 4].copy_from_slice(&skip_to.to_le_bytes());
+        out.extend_from_slice(&mip.width.to_le_bytes());
+        out.extend_from_slice(&mip.height.to_le_bytes());
+        out.push(mip.width.max(1).ilog2() as u8);
+        out.push(mip.height.max(1).ilog2() as u8);
+    }
+    Some((out, format, mips[0].width))
+}
+
+fn write_compact(out: &mut Vec<u8>, value: i32) {
+    let mut rest = value.unsigned_abs();
+    let mut first = (rest & 0x3f) as u8;
+    if value < 0 {
+        first |= 0x80;
+    }
+    rest >>= 6;
+    if rest > 0 {
+        first |= 0x40;
+    }
+    out.push(first);
+    while rest > 0 {
+        let mut byte = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if rest > 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+    }
+}
+
 /// A mip array at `start`: every skip offset must point just past its data and the array must end
 /// exactly where the object ends, which a wrong start cannot satisfy by chance.
 fn mips_at(object: ue2_core::ByteWindow<'_>, start: usize) -> Result<Vec<Mip<'_>>, Error> {

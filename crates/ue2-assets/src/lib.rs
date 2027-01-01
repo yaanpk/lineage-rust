@@ -9,6 +9,7 @@ mod script;
 mod sound;
 pub use sound::{Sound, read_sound};
 mod texture;
+pub mod bc_encode;
 pub mod wet;
 
 use std::fmt;
@@ -21,7 +22,7 @@ pub use meshes::{
 };
 pub use properties::{Property, class_default_properties, find, object_data, object_properties};
 pub use meshes::{VertexAnimEvent, VertexAnimation, VertexMesh, VertexPoint, VertexPose, VertexSequence, VertexWedge, read_vertex_mesh};
-pub use texture::{Image, Mip, Texture, TextureFormat, decode_rgba, decode_texture, read_palette, read_texture};
+pub use texture::{Image, Mip, Texture, TextureFormat, decode_rgba, decode_texture, read_palette, read_texture, without_top_mips};
 
 #[derive(Debug)]
 pub enum Error {

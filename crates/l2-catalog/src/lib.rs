@@ -266,11 +266,17 @@ impl Catalog {
 
     /// Decodes the top mip of the texture at `path`, or `None` when it does not exist or cannot be read.
     pub fn texture(&mut self, path: &str) -> Option<Image> {
-        let raw = self.texture_raw(path)?;
+        let raw = sparse::as_data(|| self.texture_raw(path))?;
         let mip = raw.mips.first()?;
         let source = Mip { width: mip.width, height: mip.height, data: &mip.data };
         let rgba = ue2_assets::decode_rgba(raw.format, &source, raw.palette.as_deref()).ok()?;
         Some(Image { width: mip.width, height: mip.height, rgba })
+    }
+
+    /// `texture_raw` for a texture read as data (a mask or density map): a slim copy keeps it
+    /// at full size.
+    pub fn texture_raw_data(&mut self, path: &str) -> Option<RawTexture> {
+        sparse::as_data(|| self.texture_raw(path))
     }
 
     /// The texture at `path` with every mip's raw bytes, for GPU upload without a full RGBA decode.
@@ -306,7 +312,7 @@ impl Catalog {
     }
 
     pub fn heightmap_with_base(&mut self, path: &str, base: i32) -> Option<Heightmap> {
-        let found = self.object(path, "Texture")?;
+        let found = sparse::as_data(|| self.object(path, "Texture"))?;
         let texture =
             ue2_assets::read_texture(found.package, found.file, found.package.exports().get(found.index)?).ok()?;
         let mip = texture.mips.first()?;
@@ -541,8 +547,7 @@ impl Catalog {
         let export = loaded.package.exports().get(index)?;
         sparse::note(&loaded.path, index);
         if let Some(slim) = &loaded.sparse {
-            self.scratch.resize(export.serial_size, 0);
-            slim.read_at(&loaded.path, export.serial_offset as u64, &mut self.scratch).ok()?;
+            slim.read_export(&loaded.path, index, export.serial_offset as u64, &mut self.scratch, export.serial_size).ok()?;
         } else if let Some(window) = loaded.window {
             read_export(&loaded.path, window, export, &mut self.scratch).ok()?;
         } else if loaded.whole.is_none() {
@@ -846,7 +851,10 @@ fn load(path: &Path) -> Option<Loaded> {
     if sparse::is_sparse(path) {
         let index = sparse::SparseIndex::read(&mut file).ok()?;
         let len = index.payload_len as usize;
-        let package = Package::read(BufReader::new(sparse::SparseReader { file, index: index.clone(), position: 0 }), len).ok()?;
+        let mut package = Package::read(BufReader::new(sparse::SparseReader { file, index: index.clone(), position: 0 }), len).ok()?;
+        for (&export, &(size, _)) in &index.patches {
+            package.set_serial_size(export, size as usize);
+        }
         return Some(finish_load(path, None, None, Some(index), package));
     }
     let mut header = [0; 28];

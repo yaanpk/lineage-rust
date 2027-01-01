@@ -164,7 +164,7 @@ impl DensityMapColor {
 }
 
 fn density_map(client: &mut Client, path: &str) -> Option<DensityMap> {
-    let image = alpha_map_image(client.catalog().texture_raw(path)?)?;
+    let image = alpha_map_image(client.catalog().texture_raw_data(path)?)?;
     Some(DensityMap { width: image.width as usize, height: image.height as usize, alpha: image.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect() })
 }
 
