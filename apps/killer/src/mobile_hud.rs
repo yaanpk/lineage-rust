@@ -118,6 +118,8 @@ pub struct MobileHud {
     pub pending: Vec<HudOut>,
     inv_filter: usize,
     inv_sorted: bool,
+    toast_text: Option<(String, f64)>,
+    inv_trash: Option<(i32, i32)>,
     ctrl: bool,
     shift: bool,
     chat_tab: usize,
@@ -131,6 +133,7 @@ pub struct MobileHud {
     shop_amount: i32,
     shop_seen: Option<(i32, usize)>,
     buy_seen: Option<(i32, usize)>,
+    buy_cart: Vec<(i32, i32)>,
     /// Classic auto-hunt as the player wants it: off unless they turn it on here; the server's
     /// saved setting is brought in line at login.
     auto_play: bool,
@@ -210,6 +213,8 @@ impl Default for MobileHud {
             pending: Vec::new(),
             inv_filter: 0,
             inv_sorted: true,
+            toast_text: None,
+            inv_trash: None,
             ctrl: false,
             shift: false,
             chat_tab: 0,
@@ -221,6 +226,7 @@ impl Default for MobileHud {
             shop_amount: 1,
             shop_seen: None,
             buy_seen: None,
+            buy_cart: Vec::new(),
             auto_play: false,
             k: 1.0,
             picker_tab: 0,
@@ -304,6 +310,30 @@ impl MobileHud {
         }
     }
 
+    /// A line at the top of the screen for a few seconds.
+    fn toast(&mut self, ctx: &egui::Context, text: &str) {
+        self.toast_text = Some((text.to_string(), ctx.input(|i| i.time)));
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context, page: Rect) {
+        let Some((text, at)) = self.toast_text.clone() else { return };
+        let age = ctx.input(|i| i.time) - at;
+        if age > 3.5 {
+            self.toast_text = None;
+            return;
+        }
+        let alpha = ((3.5 - age) / 0.5).clamp(0.0, 1.0) as f32;
+        egui::Area::new(egui::Id::new("m_toast")).fixed_pos(pos2(page.center().x - 180.0, page.top() + 58.0)).order(egui::Order::Middle).interactable(false).show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(10, 12, 18, 225)).stroke(Stroke::new(1.0, GOLD)).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.set_max_width(340.0);
+                ui.label(egui::RichText::new(text).size(11.0).color(Color32::WHITE));
+            });
+        });
+        ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, egui::Id::new("m_toast")), egui::emath::TSTransform::from_scaling(self.k));
+        ctx.request_repaint();
+    }
+
     pub fn wants_keyboard(&self) -> bool {
         self.chat_open || self.macro_edit.is_some() || self.panel == Panel::Petition
     }
@@ -337,6 +367,7 @@ impl MobileHud {
         self.chat_box(ctx, view, page);
         self.system_messages(ctx, view, page);
         self.record_bounds(ctx);
+        self.draw_toast(ctx, page);
         self.death_window(ctx, view, page);
         self.quit_confirmation(ctx, page);
         self.slot_menu_popup(ctx, page);
@@ -381,6 +412,10 @@ impl MobileHud {
             }
             None => ctx.data_mut(|d| d.remove::<usize>(egui::Id::new("m_hub"))),
         }
+        // Windows are laid out on a page too (a phone at one point per pixel would draw them
+        // tiny) and scaled up by their own factor.
+        let kw = (screen.height() / WINDOW_PAGE_H).clamp(1.0, 6.0);
+        let screen = Rect::from_min_size(screen.min, screen.size() / kw);
         if view.world.windows.teleport_ui {
             self.panel = Panel::Teleport;
             self.teleport_pick = None;
@@ -415,6 +450,15 @@ impl MobileHud {
             }
         }
         self.html_window(ctx, view, screen);
+        let zoom = egui::emath::TSTransform::from_scaling(kw);
+        let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground || l.order == egui::Order::Tooltip).collect());
+        for layer in layers {
+            let own = ["m_chat_input", "m_death", "m_slot_menu", "m_quit", "m_editor"].iter().any(|name| layer.id == egui::Id::new(*name))
+                || Elem::all().iter().any(|e| layer.id == egui::Id::new(("m_edit", e.key().as_str())));
+            if !own {
+                ctx.set_transform_layer(layer, zoom);
+            }
+        }
     }
 
     /// The PC-phone status box: level and name on top, thin CP / HP / MP / EXP bars.
@@ -771,13 +815,17 @@ impl MobileHud {
                         // Classic's auto-hunt: the server picks targets and fights while it is on.
                         self.auto_play = !self.auto_play;
                         self.auto_play_sent = (f64::NEG_INFINITY, 0);
+                        self.toast(ctx, if self.auto_play { "Auto LIGADO: o servidor caça os monstros por perto (não ataca em cidade/zona de paz)" } else { "Auto desligado" });
                     }
                     "m_act_ctrl" => self.ctrl = !self.ctrl,
                     "m_act_shift" => self.shift = !self.shift,
                     "m_act_target" => self.pending.push(HudOut::Button(crate::touch_hud::Button::Target)),
                     "m_act_pickup" => self.pending.push(HudOut::Button(crate::touch_hud::Button::Pickup)),
                     // PvP: a tap on a player attacks, as Ctrl+click on the PC, without holding CTRL.
-                    "m_act_pvp" => self.pvp = !self.pvp,
+                    "m_act_pvp" => {
+                        self.pvp = !self.pvp;
+                        self.toast(ctx, if self.pvp { "PvP LIGADO: tocar num jogador, o botão de ataque e as skills atacam jogadores" } else { "PvP desligado: jogadores não são atacados" });
+                    }
                     _ => self.toggle_lock(),
                 }
             }
@@ -1099,7 +1147,8 @@ impl MobileHud {
                 let frame = response.response.rect;
                 // It straddles the corner, so it never sits on a button of the window.
                 let grip = Rect::from_min_max(frame.right_bottom() - vec2(10.0, 10.0), frame.right_bottom() + vec2(18.0, 18.0));
-                let handle = ui.interact(grip, egui::Id::new((id, "grip")), Sense::drag());
+                // Claimed as part of the window, so a touch there is the window's, not the game's.
+                let handle = ui.allocate_rect(grip, Sense::drag());
                 resized = handle.drag_delta();
                 let p = ui.painter();
                 let color = if handle.dragged() { GOLD } else { Color32::from_rgb(190, 165, 110) };
@@ -1817,6 +1866,8 @@ fn icon_box(ui: &mut egui::Ui, icon: Option<egui::TextureId>, size: f32) {
 
 /// The height of the page the HUD is laid out on, in points.
 const HUD_HEIGHT: f32 = 393.0;
+/// Height of the page windows are laid out on, in points.
+const WINDOW_PAGE_H: f32 = 470.0;
 const STATUS_W: f32 = 148.0;
 const STATUS_H: f32 = 73.0;
 /// The round minimap's radius.
@@ -2821,6 +2872,13 @@ mod preview {
                 .map(|(id, next_level, requirements)| l2_net::game::packets::LearnableSkill { id, next_level, max_level: next_level, sp_cost: 4300, requirements })
                 .to_vec(),
         });
+        if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "buy") {
+            let priced = |item_id: i32, price: i32| l2_net::game::packets::PricedItem {
+                item: l2_net::game::packets::TradeItem { type1: 0, object_id: 0, item_id, count: 1, type2: 0, custom_type1: 0, body_part: 0, enchant: 0, custom_type2: 0 },
+                price,
+            };
+            world.windows.buy = Some(l2_net::game::packets::ShopList { money: 1_234_567, list_id: 9001, items: vec![priced(6364, 0), priced(81, 0), priced(78, 0), priced(2400, 0), priced(1463, 0), priced(1835, 0)] });
+        }
         if std::env::var("HUD_PREVIEW_PANEL").is_ok_and(|p| p == "shop") {
             let product = |item_id: i32, count: i32| l2_net::game::packets::MultiSellProduct { item_id, body_part: 0, type2: 0, count, enchant: 0 };
             let cost = |item_id: i32, count: i32| l2_net::game::packets::MultiSellIngredient { item_id, type2: 4, count, enchant: 0 };
@@ -2950,6 +3008,10 @@ mod preview {
             Ok("shop") => {
                 hud.shop_pick = Some(1);
                 hud.shop_amount = 3;
+            }
+            Ok("buy") => {
+                hud.buy_cart = vec![(6364, 1), (1463, 500)];
+                hud.shop_pick = Some(1463);
             }
             Ok("macros") => {
                 hud.panel = Panel::Macros;

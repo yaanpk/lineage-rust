@@ -164,8 +164,8 @@ impl MobileHud {
         }
     }
 
-    /// Alt+V like the PC client: what is worn on the left, in the client's own slot art; the
-    /// bag on the right with the PC's tabs, the slot count, adena and the weight bar.
+    /// Alt+V, laid out like the PC Classic window: what is worn in a strip on top, the bag in
+    /// big slots below with the tabs, and adena, weight, slot count and the bin at the bottom.
     pub(super) fn inventory_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         const TABS: [(&str, Option<&str>); 6] = [
             ("Todos", None),
@@ -186,11 +186,9 @@ impl MobileHud {
             5 => item.type2 == 5 && !is_consumable(view.tables, item.item_id) && !is_material(view.tables, item.item_id),
             _ => true,
         };
-        // Worn items show on the doll, not in the bag, as on the PC.
         let mut items: Vec<l2_net::game::packets::InventoryItem> =
             all.iter().filter(|i| i.item_id != ADENA_ID && !worn_ids.contains(&i.object_id) && wanted(i, self.inv_filter)).cloned().collect();
         if self.inv_sorted {
-            // Gear first, best grade first; then quest items, then the rest by name.
             let kind = |i: &l2_net::game::packets::InventoryItem| match i.type2 {
                 0..=2 => 0,
                 5 if is_consumable(view.tables, i.item_id) => 1,
@@ -199,14 +197,13 @@ impl MobileHud {
             };
             items.sort_by_cached_key(|i| (kind(i), -item_grade(view.tables, i.item_id), -i32::from(i.enchant), item_name(view.tables, i.item_id), i.object_id));
         }
-        let mut sorted = self.inv_sorted;
         let icons: Vec<Option<egui::TextureId>> = items.iter().map(|i| self.icon(item_icon_name(view.tables, i.item_id))).collect();
         let worn_icons: Vec<Option<egui::TextureId>> = worn.iter().map(|w| w.as_ref().and_then(|i| self.icon(item_icon_name(view.tables, i.item_id)))).collect();
         let tab_icons: Vec<Option<egui::TextureId>> = TABS.iter().map(|t| t.1.and_then(|n| self.icon(Some(n.to_string())))).collect();
         let slot_art = self.icon(Some("L2UI_CT1.InventoryWnd.Inventory_DF_EquipSlot_Classic".to_string()));
-        let empty_slot = self.icon(Some("L2UI_CT1.ItemWindow.ItemWindow_DF_SlotBox_Default".to_string()));
         let adena_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Adena".to_string()));
         let weight_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Weight".to_string()));
+        let trash_icon = self.icon(Some("L2UI_CT1.Icon.Icon_DF_Common_Trash".to_string()));
         let picked = match self.picked {
             Some(Picked::Item(object_id)) => all.iter().find(|i| i.object_id == object_id).cloned(),
             _ => None,
@@ -217,14 +214,62 @@ impl MobileHud {
         let limit = view.world.inventory_limit;
         let used = all.len();
         let mut tab = self.inv_filter;
+        let mut sorted = self.inv_sorted;
+        let mut trash = self.inv_trash;
         let mut tapped: Option<i32> = None;
         let mut action = None;
-        let closed = Self::framed_window(ctx, "m_win_inventory", "Inventário", screen, |ui| {
+        let mut destroy: Option<(i32, i32)> = None;
+        let big = screen.width() > 900.0;
+        let size = Self::status_size(screen);
+        let closed = Self::framed_window_sized(ctx, "m_win_inventory", "Inventário", screen, size.x.max(if big { 640.0 } else { 520.0 }), (screen.height() - 30.0).max(size.y), |ui| {
+            let width = ui.available_width();
+            // Slots sized to the window: at least 7 across, never tiny.
+            let gap = 4.0;
+            let cell = ((width + gap) / 10.0 - gap).clamp(40.0, 52.0);
+            // What is worn: the doll's places in a strip, with the client's empty-slot art.
+            let doll_cols = 10usize;
+            let doll_cell = ((width + gap) / doll_cols as f32 - gap).clamp(32.0, 42.0);
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            for row in 0..PAPERDOLL.len().div_ceil(doll_cols) {
+                ui.horizontal(|ui| {
+                    for k in row * doll_cols..((row + 1) * doll_cols).min(PAPERDOLL.len()) {
+                        let (rect, response) = ui.allocate_exact_size(vec2(doll_cell, doll_cell), Sense::click());
+                        let p = ui.painter();
+                        match (PAPERDOLL[k].art, slot_art, &worn[k]) {
+                            (_, _, Some(_)) => {
+                                p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
+                            }
+                            (Some((u, v)), Some(art), None) => {
+                                p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
+                            }
+                            _ => {
+                                p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(24, 22, 20));
+                            }
+                        }
+                        if let Some(item) = &worn[k] {
+                            if let Some(texture) = worn_icons[k] {
+                                p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            if item.enchant > 0 {
+                                outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 10.0);
+                            }
+                            grade_badge(p, rect, item_grade(view.tables, item.item_id));
+                            let on = picked.as_ref().is_some_and(|i| i.object_id == item.object_id);
+                            p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(150, 120, 60)) }, egui::StrokeKind::Inside);
+                            if response.clicked() {
+                                tapped = Some(item.object_id);
+                            }
+                        }
+                    }
+                });
+            }
+            ui.add_space(2.0);
+            // Tabs, count and the sort switch.
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let tab_width = ((ui.available_width() - 62.0) / TABS.len() as f32).max(24.0);
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let tab_width = ((ui.available_width() - 150.0) / TABS.len() as f32).max(30.0);
                 for (i, (label, _)) in TABS.iter().enumerate() {
-                    let (rect, response) = ui.allocate_exact_size(vec2(tab_width, 28.0), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(tab_width, 30.0), Sense::click());
                     let on = tab == i;
                     let p = ui.painter();
                     p.rect(rect, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, if on { Color32::from_rgb(82, 64, 34) } else { Color32::from_rgb(28, 24, 19) }, Stroke::new(1.0, if on { GOLD } else { EDGE }), egui::StrokeKind::Inside);
@@ -233,140 +278,155 @@ impl MobileHud {
                             p.image(texture, Rect::from_center_size(rect.center(), vec2(32.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if on { Color32::WHITE } else { Color32::from_gray(170) });
                         }
                         None => {
-                            p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), if on { GOLD } else { Color32::from_gray(175) });
+                            p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.0), if on { GOLD } else { Color32::from_gray(175) });
                         }
                     }
                     if response.clicked() {
                         tab = i;
                     }
                 }
-                let count = if limit > 0 { format!("({used}/{limit})") } else { format!("({used})") };
-                ui.label(egui::RichText::new(count).size(11.5).color(Color32::from_gray(190)));
-            });
-            let full = ui.available_rect_before_wrap();
-            let bottom_h = 30.0 + if picked.is_some() { 48.0 } else { 0.0 };
-            let body_h = (full.height() - bottom_h - 6.0).max(60.0);
-            // Scroll worn gear separately so picking an item does not shrink the hit targets.
-            let doll_area = Rect::from_min_size(full.min, vec2(full.width() * 0.48, body_h));
-            let mut gear = ui.new_child(egui::UiBuilder::new().max_rect(doll_area).layout(egui::Layout::top_down(egui::Align::Min)));
-            egui::ScrollArea::vertical().id_salt("inv_gear").auto_shrink([false, false]).show(&mut gear, |ui| {
-                let scale = ui.available_width() / PAPERDOLL_W;
-                let (doll, _) = ui.allocate_exact_size(vec2(PAPERDOLL_W, PAPERDOLL_H) * scale, Sense::hover());
-                ui.painter().rect_filled(doll, CornerRadius::same(4), Color32::from_rgb(20, 18, 15));
-                ui.painter().rect_stroke(doll, CornerRadius::same(4), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                for (k, place) in PAPERDOLL.iter().enumerate() {
-                    let rect = Rect::from_min_size(doll.min + vec2(place.at.0, place.at.1) * scale, vec2(36.0, 36.0) * scale);
-                    let response = ui.interact(rect, egui::Id::new(("m_doll", k)), Sense::click());
-                    let p = ui.painter();
-                    match (place.art, slot_art) {
-                        (Some((u, v)), Some(art)) => {
-                            p.image(art, rect, Rect::from_min_size(pos2(u / 256.0, v / 512.0), vec2(36.0 / 256.0, 36.0 / 512.0)), Color32::WHITE);
-                        }
-                        _ => match empty_slot {
-                            Some(texture) => {
-                                p.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(36.0 / 64.0, 36.0 / 64.0)), Color32::WHITE);
-                            }
-                            None => {
-                                p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(40, 38, 34));
-                            }
-                        },
+                ui.label(egui::RichText::new(if limit > 0 { format!("{used}/{limit}") } else { used.to_string() }).size(12.0).color(Color32::from_gray(200)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if text_button(ui, "Organizar", vec2(80.0, 28.0), sorted, PANEL) {
+                        sorted = !sorted;
                     }
-                    if let Some(item) = &worn[k] {
-                        p.rect_filled(rect.shrink(1.0), CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
-                        if let Some(texture) = worn_icons[k] {
-                            p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        }
-                        if item.enchant > 0 {
-                            outlined_text(p, rect.left_top() + vec2(2.0, 0.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.0);
-                        }
-                        grade_badge(p, rect, item_grade(view.tables, item.item_id));
-                        if picked.as_ref().is_some_and(|i| i.object_id == item.object_id) {
-                            p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.5, Color32::from_rgb(255, 200, 60)), egui::StrokeKind::Inside);
-                        }
-                        if response.clicked() {
-                            tapped = Some(item.object_id);
-                        }
-                    }
-                }
+                });
             });
             // The bag.
-            let bag = Rect::from_min_max(pos2(doll_area.right() + 8.0, full.top()), pos2(full.right(), full.top() + body_h));
-            let mut bag_ui = ui.new_child(egui::UiBuilder::new().max_rect(bag).layout(egui::Layout::top_down(egui::Align::Min)));
-            let bag_ui = &mut bag_ui;
-            egui::ScrollArea::vertical().id_salt("inv_grid").auto_shrink([false, false]).show(bag_ui, |ui| {
-                let columns = (((ui.available_width() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize).max(1);
-                let rows_fill = ((ui.available_height() + SLOT_GAP) / (SLOT + SLOT_GAP)).floor() as usize;
+            let bottom = 40.0 + if picked.is_some() || trash.is_some() { 52.0 } else { 0.0 };
+            let bag_h = (ui.available_height() - bottom).max(cell + 8.0);
+            egui::ScrollArea::vertical().id_salt("inv_grid").max_height(bag_h).auto_shrink([false, false]).show(ui, |ui| {
+                let columns = (((ui.available_width() + gap) / (cell + gap)).floor() as usize).max(1);
+                let rows_fill = ((bag_h + gap) / (cell + gap)).floor() as usize;
                 let cells = items.len().max(columns * rows_fill).div_ceil(columns) * columns;
-                let hit = grid(ui, cells, |ui, i| {
-                    let Some(item) = items.get(i) else {
-                        // Empty cells, as on the PC, so the bag reads as a bag.
-                        let (rect, response) = ui.allocate_exact_size(vec2(SLOT, SLOT), Sense::hover());
-                        ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(14, 13, 12), Stroke::new(1.0, Color32::from_rgb(44, 40, 34)), egui::StrokeKind::Inside);
-                        return response;
-                    };
-                    let response = slot(ui, icons[i], &item_name(view.tables, item.item_id), picked.as_ref().is_some_and(|p| p.object_id == item.object_id));
-                    let rect = response.rect;
-                    let p = ui.painter();
-                    if item.count > 1 {
-                        outlined_text(p, rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &compact_count(item.count), 9.5);
-                    }
-                    if item.enchant > 0 {
-                        outlined_text(p, rect.left_top() + vec2(3.0, 1.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 9.5);
-                    }
-                    grade_badge(p, rect, item_grade(view.tables, item.item_id));
-                    if item.equipped {
-                        let badge = Rect::from_min_size(rect.right_top() + vec2(-13.0, 2.0), vec2(11.0, 11.0));
-                        p.rect_filled(badge, CornerRadius::same(2), Color32::from_rgb(200, 150, 40));
-                        p.text(badge.center(), Align2::CENTER_CENTER, "E", FontId::proportional(8.5), Color32::BLACK);
-                    }
-                    response
-                });
-                if let Some(i) = hit.filter(|i| *i < items.len()) {
-                    tapped = Some(items[i].object_id);
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
+                for row in 0..cells / columns {
+                    ui.horizontal(|ui| {
+                        for i in row * columns..(row + 1) * columns {
+                            let (rect, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                            let p = ui.painter();
+                            let Some(item) = items.get(i) else {
+                                p.rect(rect, CornerRadius::same(3), Color32::from_rgb(14, 13, 12), Stroke::new(1.0, Color32::from_rgb(44, 40, 34)), egui::StrokeKind::Inside);
+                                continue;
+                            };
+                            p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
+                            match icons[i] {
+                                Some(texture) => {
+                                    let tint = if response.is_pointer_button_down_on() { Color32::from_gray(150) } else { Color32::WHITE };
+                                    p.image(texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+                                }
+                                None => {
+                                    p.text(rect.center(), Align2::CENTER_CENTER, wrap_label(&item_name(view.tables, item.item_id), 7, 3), FontId::proportional(9.0), Color32::from_gray(200));
+                                }
+                            }
+                            if item.count > 1 {
+                                outlined_text(p, rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &compact_count(item.count), 11.0);
+                            }
+                            if item.enchant > 0 {
+                                outlined_text(p, rect.left_top() + vec2(3.0, 1.0), Align2::LEFT_TOP, &format!("+{}", item.enchant), 11.0);
+                            }
+                            grade_badge(p, rect, item_grade(view.tables, item.item_id));
+                            let on = picked.as_ref().is_some_and(|p| p.object_id == item.object_id);
+                            p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(70, 62, 48)) }, egui::StrokeKind::Inside);
+                            if response.clicked() {
+                                tapped = Some(item.object_id);
+                            }
+                        }
+                    });
                 }
             });
-            // Under both: the picked item, then adena and weight.
-            ui.allocate_rect(Rect::from_min_max(full.min, pos2(full.right(), full.top() + body_h)), Sense::hover());
-            if let Some(item) = &picked {
+            // The picked item, or the bin's question.
+            if let (Some((object_id, mut amount)), Some(item)) = (trash, all.iter().find(|i| Some(i.object_id) == trash.map(|t| t.0))) {
+                ui.add(egui::Separator::default().spacing(4.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.label(egui::RichText::new(short(&format!("Destruir {}?", item_name(view.tables, item.item_id)), 34)).size(13.0).color(Color32::from_rgb(255, 140, 120)).strong());
+                    if item.count > 1 {
+                        for (label, delta) in [("−", -1), ("+", 1)] {
+                            if text_button(ui, label, vec2(32.0, 32.0), false, PANEL) {
+                                amount = (amount + delta).clamp(1, item.count);
+                            }
+                        }
+                        if text_button(ui, "Tudo", vec2(46.0, 32.0), false, PANEL) {
+                            amount = item.count;
+                        }
+                        ui.label(egui::RichText::new(group_digits(amount)).size(13.0).color(Color32::WHITE));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if text_button(ui, "Cancelar", vec2(80.0, 34.0), false, PANEL) {
+                            trash = None;
+                        }
+                        if text_button(ui, "Destruir", vec2(80.0, 34.0), false, Color32::from_rgb(130, 35, 28)) {
+                            destroy = Some((object_id, amount));
+                            trash = None;
+                        }
+                    });
+                });
+                if let Some(t) = trash.as_mut() {
+                    t.1 = amount;
+                }
+            } else if let Some(item) = &picked {
                 let name = format!("{}{}", if item.enchant > 0 { format!("+{} ", item.enchant) } else { String::new() }, item_name(view.tables, item.item_id));
-                let line = if item.count > 1 { format!("Quantidade: {}", item.count) } else if item.equipped { "Equipado".to_string() } else { String::new() };
+                let line = if item.count > 1 { format!("Quantidade: {}", group_digits(item.count)) } else if item.equipped { "Equipado".to_string() } else { String::new() };
                 let use_label = if (0..=2).contains(&item.type2) { if item.equipped { "Tirar" } else { "Equipar" } } else { "Usar" };
                 action = detail_bar(ui, picked_icon, &name, &line, &[use_label, "Atalho"]);
             }
+            // Adena, weight and the bin.
+            ui.add(egui::Separator::default().spacing(4.0));
             ui.horizontal(|ui| {
-                ui.set_height(26.0);
+                ui.set_height(32.0);
                 if let Some(texture) = adena_icon {
                     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                let (rect, _) = ui.allocate_exact_size(vec2(122.0, 22.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
                 ui.painter().rect(rect, CornerRadius::same(2), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, Color32::from_rgb(70, 62, 48)), egui::StrokeKind::Inside);
-                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(12.5), Color32::WHITE);
-                ui.add_space(10.0);
+                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, group_digits(adena), FontId::proportional(13.0), Color32::WHITE);
+                ui.add_space(8.0);
                 if let Some(texture) = weight_icon {
                     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 let weight = if stats.max_load > 0 { (stats.load as f32 / stats.max_load as f32).clamp(0.0, 1.0) } else { 0.0 };
-                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 88.0).clamp(60.0, 220.0), 16.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 52.0).clamp(60.0, 240.0), 18.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 20, 20));
                 let color = if weight >= 0.8 { Color32::from_rgb(200, 60, 40) } else if weight >= 0.5 { Color32::from_rgb(210, 160, 40) } else { Color32::from_rgb(200, 170, 60) };
                 p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * weight, rect.height())), CornerRadius::same(2), color);
-                p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(10.5), Color32::WHITE);
+                p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.2}%", weight * 100.0), FontId::proportional(11.0), Color32::WHITE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if text_button(ui, "Organizar", vec2(76.0, 24.0), sorted, PANEL) {
-                        sorted = !sorted;
+                    // The bin: destroys the picked item, after asking.
+                    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 32.0), Sense::click());
+                    let p = ui.painter();
+                    let armed = picked.is_some();
+                    p.rect(rect, CornerRadius::same(4), if response.is_pointer_button_down_on() { Color32::from_rgb(90, 30, 24) } else { Color32::from_rgb(30, 24, 20) }, Stroke::new(1.0, if armed { Color32::from_rgb(220, 90, 70) } else { EDGE }), egui::StrokeKind::Inside);
+                    match trash_icon {
+                        Some(texture) => {
+                            p.image(texture, rect.shrink(4.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if armed { Color32::WHITE } else { Color32::from_gray(120) });
+                        }
+                        None => draw_bin(p, rect.center(), if armed { Color32::from_rgb(240, 200, 190) } else { Color32::from_gray(120) }),
+                    }
+                    if response.clicked()
+                        && let Some(item) = &picked
+                        && !item.equipped
+                    {
+                        trash = Some((item.object_id, 1));
                     }
                 });
             });
         });
         self.inv_sorted = sorted;
+        self.inv_trash = trash;
         if tab != self.inv_filter {
             self.inv_filter = tab;
         }
         if let Some(object_id) = tapped {
             self.picked = Some(Picked::Item(object_id));
+            self.inv_trash = None;
+        }
+        if let Some((object_id, count)) = destroy {
+            self.pending.push(HudOut::Net(NetCommand::DestroyItem { object_id, count }));
+            self.picked = None;
         }
         if let (Some(item), Some(button)) = (picked, action) {
             match button {
@@ -376,6 +436,7 @@ impl MobileHud {
         }
         if closed {
             self.panel = Panel::None;
+            self.inv_trash = None;
         }
     }
 
@@ -617,8 +678,9 @@ impl MobileHud {
         }
     }
 
-    /// The NPC shop's buy side (`ExBuySellList`), the GM shop included: tap an item, pick how
-    /// many, Comprar. No dragging into a second list as on the PC.
+    /// The NPC shop's buy side (`ExBuySellList`), the GM shop included, as the PC client has
+    /// it: what is on sale on top, a tap puts it in the list to buy below (tap again for more),
+    /// the total, and OK buys the list.
     pub(super) fn buy_window(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
         let Some(shop) = view.world.windows.buy.as_ref() else {
             self.panel = Panel::None;
@@ -629,84 +691,131 @@ impl MobileHud {
         ids.sort_unstable();
         ids.dedup();
         let icons: std::collections::HashMap<i32, Option<egui::TextureId>> = ids.iter().map(|&id| (id, self.icon(item_icon_name(view.tables, id)))).collect();
-        let picked = self.shop_pick.and_then(|id| shop.items.iter().find(|i| i.item.item_id == id));
-        let mut amount = self.shop_amount.max(1);
-        let mut tapped = None;
-        let mut buy = false;
+        let price_of = |id: i32| shop.items.iter().find(|i| i.item.item_id == id).map_or(0, |i| i64::from(i.price));
+        let mut cart = self.buy_cart.clone();
+        cart.retain(|(id, _)| shop.items.iter().any(|i| i.item.item_id == *id));
+        let total: i64 = cart.iter().map(|&(id, n)| price_of(id) * i64::from(n)).sum();
+        let mut picked = self.shop_pick.filter(|id| cart.iter().any(|c| c.0 == *id));
+        let mut ok = false;
+        let mut clear = false;
         let closed = Self::framed_window(ctx, "m_win_shop", "Loja", screen, |ui| {
-            let list_h = ui.available_height() - if picked.is_some() { 96.0 } else { 30.0 };
-            egui::ScrollArea::vertical().id_salt("buy_list").max_height(list_h.max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
-                if shop.items.is_empty() {
-                    ui.label(egui::RichText::new("Esta loja está vazia.").color(Color32::from_gray(160)));
-                }
-                for entry in &shop.items {
-                    let id = entry.item.item_id;
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-                    let on = picked.is_some_and(|p| p.item.item_id == id);
-                    let p = ui.painter().with_clip_rect(rect);
-                    p.rect(rect, CornerRadius::same(4), if on { Color32::from_rgb(64, 50, 28) } else if response.is_pointer_button_down_on() { Color32::from_rgb(40, 34, 26) } else { Color32::from_rgb(22, 20, 17) }, Stroke::new(1.0, if on { GOLD } else { Color32::from_rgb(50, 44, 36) }), egui::StrokeKind::Inside);
-                    let icon = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(34.0, 34.0));
-                    p.rect_filled(icon, CornerRadius::same(2), Color32::from_rgb(10, 10, 12));
-                    if let Some(Some(texture)) = icons.get(&id) {
-                        p.image(*texture, icon.shrink(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let gap = 4.0;
+            let cell = 46.0;
+            let cell_grid = |ui: &mut egui::Ui, entries: &[(i32, i32)], height: f32, highlight: Option<i32>, id: &str| -> Option<i32> {
+                let mut hit = None;
+                egui::ScrollArea::vertical().id_salt(id).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                    let columns = (((ui.available_width() + gap) / (cell + gap)).floor() as usize).max(1);
+                    let rows = ((height + gap) / (cell + gap)).floor().max(1.0) as usize;
+                    let cells = entries.len().max(columns * rows).div_ceil(columns) * columns;
+                    ui.spacing_mut().item_spacing = vec2(gap, gap);
+                    for row in 0..cells / columns {
+                        ui.horizontal(|ui| {
+                            for i in row * columns..(row + 1) * columns {
+                                let (rect, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                                let p = ui.painter();
+                                let Some(&(item_id, count)) = entries.get(i) else {
+                                    p.rect(rect, CornerRadius::same(3), Color32::from_rgb(14, 13, 12), Stroke::new(1.0, Color32::from_rgb(44, 40, 34)), egui::StrokeKind::Inside);
+                                    continue;
+                                };
+                                p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(10, 10, 12));
+                                if let Some(Some(texture)) = icons.get(&item_id) {
+                                    let tint = if response.is_pointer_button_down_on() { Color32::from_gray(150) } else { Color32::WHITE };
+                                    p.image(*texture, rect.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+                                }
+                                grade_badge(p, rect, item_grade(view.tables, item_id));
+                                if count > 0 {
+                                    outlined_text(p, rect.right_bottom() - vec2(3.0, 1.0), Align2::RIGHT_BOTTOM, &compact_count(count), 11.0);
+                                }
+                                let on = highlight == Some(item_id);
+                                p.rect_stroke(rect, CornerRadius::same(3), if on { Stroke::new(2.5, Color32::from_rgb(255, 200, 60)) } else { Stroke::new(1.0, Color32::from_rgb(70, 62, 48)) }, egui::StrokeKind::Inside);
+                                if response.clicked() {
+                                    hit = Some(item_id);
+                                }
+                            }
+                        });
                     }
-                    grade_badge(&p, icon, item_grade(view.tables, id));
-                    p.text(pos2(icon.right() + 8.0, rect.top() + 6.0), Align2::LEFT_TOP, short(&item_name(view.tables, id), 44), FontId::proportional(13.0), Color32::from_rgb(240, 230, 210));
-                    let price = i64::from(entry.price);
-                    let label = if price == 0 { "grátis".to_string() } else { format!("{} adena", group_digits(price.min(i64::from(i32::MAX)) as i32)) };
-                    p.text(pos2(icon.right() + 8.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, label, FontId::proportional(11.0), if price > adena { Color32::from_rgb(220, 90, 80) } else { GOLD });
-                    if response.clicked() {
-                        tapped = Some(id);
-                    }
+                });
+                hit
+            };
+            let room = ui.available_height() - 130.0;
+            ui.label(egui::RichText::new("À venda (toque para pôr na lista)").size(12.0).color(Color32::from_gray(200)));
+            let on_sale: Vec<(i32, i32)> = shop.items.iter().map(|i| (i.item.item_id, 0)).collect();
+            if let Some(id) = cell_grid(ui, &on_sale, (room * 0.55).max(cell), None, "shop_sale") {
+                match cart.iter_mut().find(|c| c.0 == id) {
+                    Some(c) => c.1 = (c.1 + 1).min(99_999),
+                    None => cart.push((id, 1)),
                 }
-            });
+                picked = Some(id);
+            }
             ui.add(egui::Separator::default().spacing(4.0));
-            if let Some(entry) = picked {
-                let price = i64::from(entry.price);
-                let total = price * i64::from(amount);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(short(&item_name(view.tables, entry.item.item_id), 40)).size(13.0).color(GOLD).strong());
-                    let cost = if total == 0 { "grátis".to_string() } else { format!("{} adena", group_digits(total.min(i64::from(i32::MAX)) as i32)) };
-                    ui.label(egui::RichText::new(cost).size(12.0).color(if total > adena { Color32::from_rgb(220, 90, 80) } else { Color32::from_gray(200) }));
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for (label, delta) in [("−10", -10), ("−", -1)] {
-                        if text_button(ui, label, vec2(33.0, 34.0), false, PANEL) {
-                            amount = (amount + delta).max(1);
-                        }
-                    }
-                    let (rect, _) = ui.allocate_exact_size(vec2(56.0, 34.0), Sense::hover());
-                    ui.painter().rect(rect, CornerRadius::same(3), Color32::from_rgb(8, 8, 8), Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, amount.to_string(), FontId::proportional(14.0), Color32::WHITE);
-                    for (label, delta) in [("+", 1), ("+10", 10), ("+100", 100)] {
-                        if text_button(ui, label, vec2(if delta == 100 { 42.0 } else { 33.0 }, 34.0), false, PANEL) {
-                            amount = (amount + delta).min(99_999);
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if text_button(ui, "Comprar", vec2(92.0, 36.0), false, Color32::from_rgb(40, 90, 55)) {
-                            buy = true;
-                        }
+            ui.label(egui::RichText::new("Para comprar").size(12.0).color(Color32::from_gray(200)));
+            if let Some(id) = cell_grid(ui, &cart, (room * 0.45).max(cell), picked, "shop_cart") {
+                picked = Some(id);
+            }
+            // The picked entry of the list: its name, price and how many.
+            ui.add(egui::Separator::default().spacing(4.0));
+            match picked.and_then(|id| cart.iter().position(|c| c.0 == id)) {
+                Some(index) => {
+                    let (id, mut count) = cart[index];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.label(egui::RichText::new(short(&item_name(view.tables, id), 30)).size(12.5).color(GOLD));
+                        let price = price_of(id);
+                        ui.label(egui::RichText::new(if price == 0 { "grátis".to_string() } else { format!("{} cada", group_digits(price.min(i64::from(i32::MAX)) as i32)) }).size(11.0).color(Color32::from_gray(190)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if text_button(ui, "Tirar", vec2(54.0, 30.0), false, Color32::from_rgb(110, 40, 30)) {
+                                count = 0;
+                            }
+                            for (label, delta) in [("+100", 100), ("+10", 10), ("+", 1)] {
+                                if text_button(ui, label, vec2(if delta == 100 { 44.0 } else { 34.0 }, 30.0), false, PANEL) {
+                                    count = (count + delta).min(99_999);
+                                }
+                            }
+                            ui.label(egui::RichText::new(group_digits(count)).size(13.0).color(Color32::WHITE));
+                            if text_button(ui, "−", vec2(34.0, 30.0), false, PANEL) {
+                                count = (count - 1).max(0);
+                            }
+                        });
                     });
+                    if count == 0 {
+                        cart.remove(index);
+                        picked = None;
+                    } else {
+                        cart[index].1 = count;
+                    }
+                }
+                None => {
+                    ui.label(egui::RichText::new("Toque num item da lista para mudar a quantidade.").size(11.0).color(Color32::from_gray(150)));
+                }
+            }
+            ui.horizontal(|ui| {
+                let color = if total > adena { Color32::from_rgb(220, 90, 80) } else { Color32::WHITE };
+                ui.label(egui::RichText::new(format!("Preço: {}", if total == 0 && !cart.is_empty() { "grátis".to_string() } else { group_digits(total.min(i64::from(i32::MAX)) as i32) })).size(13.0).color(color));
+                ui.label(egui::RichText::new(format!("   Adena: {}", group_digits(adena.min(i64::from(i32::MAX)) as i32))).size(12.0).color(Color32::from_gray(190)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if text_button(ui, "Cancelar", vec2(84.0, 34.0), false, PANEL) {
+                        clear = true;
+                    }
+                    if text_button(ui, "OK", vec2(84.0, 34.0), false, Color32::from_rgb(40, 90, 55)) {
+                        ok = true;
+                    }
                 });
-            } else {
-                hint(ui, "Toque num item, escolha a quantidade e compre.");
-            }
+            });
         });
-        if let Some(id) = tapped {
-            if self.shop_pick != Some(id) {
-                amount = 1;
-            }
-            self.shop_pick = Some(id);
+        if clear {
+            cart.clear();
+            picked = None;
         }
-        self.shop_amount = amount;
-        if buy && let Some(entry) = picked {
-            self.pending.push(HudOut::Net(NetCommand::BuyItems { list_id: shop.list_id, orders: vec![(entry.item.item_id, amount)] }));
+        if ok && !cart.is_empty() {
+            self.pending.push(HudOut::Net(NetCommand::BuyItems { list_id: shop.list_id, orders: std::mem::take(&mut cart) }));
+            picked = None;
         }
+        self.buy_cart = cart;
+        self.shop_pick = picked;
         if closed {
             self.panel = Panel::None;
             self.buy_seen = None;
+            self.buy_cart.clear();
             self.pending.push(HudOut::CloseShop);
         }
     }
@@ -1430,13 +1539,12 @@ const ADENA_ID: i32 = 57;
 /// One place on the doll: where it is drawn (in the slot art's pixels, the gap above the
 /// bottom row closed), the art cell with its ghost icon, and the body parts it takes.
 struct DollPlace {
+    #[allow(dead_code)]
     at: (f32, f32),
     art: Option<(f32, f32)>,
     parts: &'static [u32],
 }
 
-const PAPERDOLL_W: f32 = 220.0;
-const PAPERDOLL_H: f32 = 352.0;
 
 /// `Inventory_DF_EquipSlot_Classic`: hair, head, hair 2; gloves, chest, boots; cloak, legs,
 /// belt; weapon and shield; earrings and brooch; rings and necklace; bracelets and talisman.
@@ -1487,6 +1595,17 @@ fn is_material(tables: Option<&DatTables>, item_id: i32) -> bool {
 /// scrolls, elixirs, bolts…). Anything else that is not a material goes to "Outros".
 fn is_consumable(tables: Option<&DatTables>, item_id: i32) -> bool {
     tables.and_then(|t| t.etcitemgrp.get(&(item_id as u32))).is_some_and(|item| matches!(item.family, 1..=5 | 19..=21 | 23..=40))
+}
+
+/// A small bin drawn with lines, when the client has no bin icon.
+fn draw_bin(p: &egui::Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    p.line_segment([c + vec2(-8.0, -7.0), c + vec2(8.0, -7.0)], stroke);
+    p.line_segment([c + vec2(-3.0, -10.0), c + vec2(3.0, -10.0)], stroke);
+    p.line_segment([c + vec2(-6.0, -6.0), c + vec2(-5.0, 9.0)], stroke);
+    p.line_segment([c + vec2(6.0, -6.0), c + vec2(5.0, 9.0)], stroke);
+    p.line_segment([c + vec2(-5.0, 9.0), c + vec2(5.0, 9.0)], stroke);
+    p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 7.0)], stroke);
 }
 
 /// Crystal grade: 0 none, 1 D … 5 S (Classic has no R).

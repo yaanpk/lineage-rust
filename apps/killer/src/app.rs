@@ -2062,8 +2062,15 @@ impl App {
 
     fn select_target(&mut self, object_id: i32) {
         let (mut ctrl, shift) = self.game_ui.as_ref().map_or((false, false), |ui| (ui.keys.ctrl, ui.keys.shift));
-        if cfg!(any(target_os = "ios", target_os = "android")) {
-            ctrl |= self.mobile_hud.forces_attack(&self.world, object_id);
+        if cfg!(any(target_os = "ios", target_os = "android")) && self.mobile_hud.forces_attack(&self.world, object_id) {
+            // The server forces an attack only on its current target: target first, then attack,
+            // so one tap is enough.
+            if self.world.target != Some(object_id)
+                && let Some(me) = self.world.me.as_ref()
+            {
+                self.send(NetCommand::Action { object_id, origin: coords(me.position), shift: false });
+            }
+            ctrl = true;
         }
         let name = self.world.entity(object_id).map(|e| e.name.clone()).unwrap_or_default();
         match target_action(&mut self.world, object_id, ctrl, shift) {
