@@ -32,6 +32,11 @@ pub fn read(body: &[u8]) -> Result<Vec<SystemMessage>, Error> {
 }
 
 pub fn read_as(body: &[u8], chronicle: crate::Chronicle) -> Result<Vec<SystemMessage>, Error> {
+    if crate::classic_protocol().is_some()
+        && let Ok(rows) = read_classic(body)
+    {
+        return Ok(rows);
+    }
     match chronicle {
         crate::Chronicle::C4 => read(body),
         crate::Chronicle::Interlude | crate::Chronicle::HighFive => read_interlude(body).map(|rows| rows.into_iter().map(|(message, _)| message).collect()),
@@ -50,6 +55,32 @@ pub fn read_interlude(body: &[u8]) -> Result<Vec<(SystemMessage, SystemMessageEx
                 channel: reader.ascf()?,
             };
             Ok((message, extra))
+        })
+        .collect()
+}
+
+/// `SystemMsg_Classic-eu.dat`: id, present, text, group, colour and alpha, two sound name
+/// indices, five numbers, four texts (the screen line among them) and the channel.
+pub fn read_classic(body: &[u8]) -> Result<Vec<SystemMessage>, Error> {
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    (0..count)
+        .map(|_| {
+            let id = r.u32()?;
+            let present = r.u32()?;
+            let text = r.ascf()?;
+            let group = r.u32()?;
+            // Stored the other way round from the older tables.
+            let [b, g, red] = r.rgb()?;
+            let color = [red, g, b];
+            let alpha = r.u8()?;
+            for _ in 0..7 {
+                r.u32()?;
+            }
+            for _ in 0..5 {
+                r.ascf()?;
+            }
+            Ok(SystemMessage { id, present, text, group, color, alpha, sound: String::new(), second_sound: String::new() })
         })
         .collect()
 }

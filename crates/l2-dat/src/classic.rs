@@ -790,3 +790,25 @@ pub fn read_raid_data(body: &[u8]) -> Result<Vec<RaidSpot>, Error> {
     }
     Ok(out)
 }
+
+/// `Hennagrp_Classic-eu.dat`: symbol, dye item, name, icon (a name index), description, the
+/// short effect line, then two numbers.
+pub fn read_hennagrp(body: &[u8], names: &[String]) -> Result<Vec<crate::hennagrp::HennaGrp>, Error> {
+    let names = Names(names);
+    let mut r = DatReader::new(body);
+    let count = r.u32()?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        let symbol_id = r.u32()?;
+        let dye_item_id = r.u32()?;
+        let name = r.ascf()?;
+        let icon = names.read(&mut r)?;
+        let description = r.ascf()?;
+        let add_name = r.ascf()?;
+        r.u32()?;
+        r.u32()?;
+        rows.push(crate::hennagrp::HennaGrp { symbol_id, dye_item_id, name, icon, description, add_name });
+    }
+    check_end(body, &r)?;
+    Ok(rows)
+}

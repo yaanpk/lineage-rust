@@ -784,7 +784,14 @@ impl Client {
             systemmsg: by_id(self.table_as(&language.table_name("systemmsg"), systemmsg::read_as)?, |m| m.id),
             sysstring: self.table(&language.table_name("sysstring"), sysstring::read)?.into_iter().map(|s| (s.id, s.text)).collect(),
             symbolname: self.table(&language.table_name("symbolname"), symbolname::read)?.into_iter().collect(),
-            hennagrp: by_id(self.table(&language.table_name("hennagrp"), hennagrp::read)?, |h| h.symbol_id),
+            hennagrp: by_id(
+                if classic_names.is_empty() {
+                    self.table(&language.table_name("hennagrp"), hennagrp::read)?
+                } else {
+                    self.classic_table(&language.table_name("hennagrp"), &classic_names, l2_dat::classic::read_hennagrp)?
+                },
+                |h| h.symbol_id,
+            ),
             recipe_order: recipes.iter().map(|r| r.id).collect(),
             recipes: recipes.into_iter().map(|r| (r.id, r)).collect(),
             skillgrp: if classic_names.is_empty() {
