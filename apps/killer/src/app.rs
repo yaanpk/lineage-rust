@@ -4300,6 +4300,9 @@ impl App {
                 let points_per_pixel = 1.0 / egui.ctx.pixels_per_point();
                 lobby_commands = self.lobby.panels(&egui.ctx, version(), (size.0 as f32, size.1 as f32), points_per_pixel);
             }
+            (Screen::World, Some(_), _) if self.pending.is_some() && cfg!(any(target_os = "ios", target_os = "android")) => {
+                self.mobile_hud.paint_loading(&egui.ctx, &self.client_root, "Carregando…");
+            }
             (Screen::World, Some(_), _) if self.pending.is_some() => {}
             (Screen::World, Some(view), _) => {
                 if let Some(ui) = &self.game_ui {
@@ -4325,6 +4328,9 @@ impl App {
                 }
             }
             (Screen::World, None, _) if self.load_error.is_some() => ui::error(&egui.ctx, self.load_error.as_deref().unwrap_or_default()),
+            (Screen::World, None, Some(_)) if cfg!(any(target_os = "ios", target_os = "android")) => {
+                self.mobile_hud.paint_loading(&egui.ctx, &self.client_root, "Carregando o mundo…");
+            }
             (Screen::World, None, Some(tile)) if self.game_ui.is_none() => ui::loading(&egui.ctx, tile),
             (Screen::World, None, _) => {}
         }

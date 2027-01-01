@@ -118,6 +118,7 @@ pub struct MobileHud {
     pub pending: Vec<HudOut>,
     inv_filter: usize,
     inv_sorted: bool,
+    loading_pick: Option<usize>,
     toast_text: Option<(String, f64)>,
     inv_trash: Option<(i32, i32)>,
     ctrl: bool,
@@ -213,6 +214,7 @@ impl Default for MobileHud {
             pending: Vec::new(),
             inv_filter: 0,
             inv_sorted: true,
+            loading_pick: None,
             toast_text: None,
             inv_trash: None,
             ctrl: false,
@@ -344,6 +346,7 @@ impl MobileHud {
 
     pub fn paint(&mut self, ctx: &egui::Context, view: &MobileView) {
         self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(view.client_root.to_path_buf())).poll(ctx);
+        self.loading_pick = None;
         let screen = ctx.content_rect();
         if self.layout_path.is_none() {
             let path = HudLayout::path(view.client_root);
@@ -1618,6 +1621,57 @@ impl MobileHud {
             }
             None => self.editor = Some(editor),
         }
+    }
+
+    /// The loading screen: one of the client's loading pictures over the whole screen, picked by
+    /// the place being loaded, with the name of the place and a moving bar.
+    pub fn paint_loading(&mut self, ctx: &egui::Context, client_root: &std::path::Path, label: &str) {
+        // (texture, used width, used height, texture size): the pictures sit in the top-left of
+        // a bigger texture.
+        const PICTURES: [(&str, f32, f32, f32); 10] = [
+            ("L2Font-eu.Loading_Default_0000_001", 1920.0, 1080.0, 2048.0),
+            ("L2Font-eu.Loading_Hunt_4184_001", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_002", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_003", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_004", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_005", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_006", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_007", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_4184_008", 1024.0, 768.0, 1024.0),
+            ("L2Font-eu.Loading_Hunt_0140_001", 1024.0, 768.0, 1024.0),
+        ];
+        self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(client_root.to_path_buf())).poll(ctx);
+        let pick = *self.loading_pick.get_or_insert_with(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize) % PICTURES.len()
+        });
+        let _ = label;
+        let (name, w, h, size) = PICTURES[pick];
+        let texture = self.icon(Some(name.to_string())).or_else(|| self.icon(Some(PICTURES[0].0.to_string())));
+        let (w, h, size) = if texture.is_some() && self.icon(Some(name.to_string())).is_none() { (PICTURES[0].1, PICTURES[0].2, PICTURES[0].3) } else { (w, h, size) };
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::new("m_loading")).fixed_pos(screen.min).order(egui::Order::Background).interactable(false).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+            if let Some(texture) = texture {
+                // Cover the screen keeping the picture's shape.
+                let aspect = w / h;
+                let (dw, dh) = if rect.width() / rect.height() > aspect { (rect.width(), rect.width() / aspect) } else { (rect.height() * aspect, rect.height()) };
+                let dest = Rect::from_center_size(rect.center(), vec2(dw, dh));
+                p.image(texture, dest, Rect::from_min_max(pos2(0.0, 0.0), pos2(w / size, h / size)), Color32::WHITE);
+            }
+            // A dark band at the bottom with the text and a bar that runs.
+            let band = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * 0.12), rect.max);
+            p.rect_filled(band, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 170));
+            let text_size = (rect.height() * 0.035).clamp(14.0, 40.0);
+            p.text(pos2(band.center().x, band.top() + band.height() * 0.35), Align2::CENTER_CENTER, label, FontId::proportional(text_size), Color32::from_rgb(235, 215, 170));
+            let bar = Rect::from_center_size(pos2(band.center().x, band.top() + band.height() * 0.72), vec2(rect.width() * 0.4, (text_size * 0.3).max(4.0)));
+            p.rect_filled(bar, CornerRadius::same(3), Color32::from_gray(40));
+            let t = (ctx.input(|i| i.time) * 0.6).fract() as f32;
+            let run = Rect::from_min_size(pos2(bar.left() + bar.width() * (t * 1.25 - 0.25).max(0.0), bar.top()), vec2(bar.width() * 0.25, bar.height()));
+            p.rect_filled(run.intersect(bar), CornerRadius::same(3), GOLD);
+        });
+        ctx.request_repaint();
     }
 
     fn icon(&mut self, name: Option<String>) -> Option<egui::TextureId> {
