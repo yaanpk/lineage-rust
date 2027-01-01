@@ -113,6 +113,9 @@ pub struct MobileHud {
     chat_text: String,
     /// The chat line just opened: its text box takes the focus (and the keyboard) once.
     chat_focus: bool,
+    chat_focus_tries: u8,
+    /// The world was shown since entering: later loads (teleports) stay black, as on the PC.
+    pub entered: bool,
     /// Track each finger independently until it ends or is cancelled.
     pub(crate) captured: std::collections::HashSet<u64>,
     pub pending: Vec<HudOut>,
@@ -210,6 +213,8 @@ impl Default for MobileHud {
             chat_open: false,
             chat_text: String::new(),
             chat_focus: false,
+            chat_focus_tries: 0,
+            entered: false,
             captured: Default::default(),
             pending: Vec::new(),
             inv_filter: 0,
@@ -371,6 +376,7 @@ impl MobileHud {
     }
 
     pub fn paint(&mut self, ctx: &egui::Context, view: &MobileView) {
+        self.entered = true;
         self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(view.client_root.to_path_buf())).poll(ctx);
         self.loading_pick = None;
         let screen = ctx.content_rect();
@@ -395,6 +401,7 @@ impl MobileHud {
         self.quick_bar(ctx, view, page);
         self.chat_box(ctx, view, page);
         self.system_messages(ctx, view, page);
+        self.cast_bar(ctx, view, page);
         self.record_bounds(ctx);
         self.draw_toast(ctx, page);
         self.death_window(ctx, view, page);
@@ -713,9 +720,7 @@ impl MobileHud {
                 p.circle_stroke(c, SLOT_R - 0.5, Stroke::new(if pressed { 2.0 } else { 1.0 }, if pressed { Color32::WHITE } else { Color32::from_rgba_premultiplied(170, 170, 180, 220) }));
                 if content.is_some_and(|s| Self::shortcut_active(view, s.kind)) {
                     // On: a pulsing gold ring, as the PC lights an active shot or toggle.
-                    let t = (ui.ctx().input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
-                    p.circle_stroke(c, SLOT_R + 0.5, Stroke::new(2.5, Color32::from_rgba_unmultiplied(255, 200, 60, (150.0 + 105.0 * t) as u8)));
-                    p.circle_stroke(c, SLOT_R + 2.5, Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 230, 140, (60.0 * t) as u8)));
+                    active_shine(p, Rect::from_center_size(c, vec2(SLOT_R * 2.0, SLOT_R * 2.0)), ui.ctx().input(|i| i.time), true);
                     ui.ctx().request_repaint();
                 }
                 // The slot's number beside it, as the phone clients show.
@@ -919,8 +924,7 @@ impl MobileHud {
                 }
                 p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_premultiplied(120, 120, 130, 200)), egui::StrokeKind::Inside);
                 if shortcuts.get(&slot).is_some_and(|s| Self::shortcut_active(view, s.kind)) {
-                    let t = (ui.ctx().input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
-                    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.5, Color32::from_rgba_unmultiplied(255, 200, 60, (150.0 + 105.0 * t) as u8)), egui::StrokeKind::Inside);
+                    active_shine(p, rect, ui.ctx().input(|i| i.time), false);
                     ui.ctx().request_repaint();
                 }
                 if let Some(ShortcutKind::Item { object_id }) = shortcuts.get(&slot).map(|s| s.kind)
@@ -1044,6 +1048,7 @@ impl MobileHud {
             if response.clicked() {
                 self.chat_open = true;
                 self.chat_focus = true;
+                self.chat_focus_tries = 0;
             }
         });
         if self.chat_open {
@@ -1076,14 +1081,30 @@ impl MobileHud {
                         // so keep asking until the field really has it: the keyboard then types
                         // straight into it, with no second tap.
                         if self.chat_focus {
-                            if edit.has_focus() {
+                            self.chat_focus_tries += 1;
+                            if edit.has_focus() || self.chat_focus_tries > 6 {
                                 self.chat_focus = false;
                             } else {
                                 edit.request_focus();
-                                ui.ctx().request_repaint();
                             }
                         }
-                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let mut typed_enter = false;
+                        if !edit.has_focus() && !edit.lost_focus() {
+                            // The keyboard types here even before the field takes focus.
+                            ui.input(|i| {
+                                for event in &i.events {
+                                    match event {
+                                        egui::Event::Text(text) => self.chat_text.push_str(text),
+                                        egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } => {
+                                            self.chat_text.pop();
+                                        }
+                                        egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => typed_enter = true,
+                                        _ => {}
+                                    }
+                                }
+                            });
+                        }
+                        let enter = typed_enter || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                         let send = text_button(ui, "Enviar", vec2(62.0, 30.0), false, Color32::from_rgb(40, 90, 55)) || enter;
                         let close = glyph_button(ui, Glyph::Close, vec2(36.0, 30.0));
                         if send {
@@ -1676,6 +1697,15 @@ impl MobileHud {
     /// The loading screen: one of the client's loading pictures over the whole screen, picked by
     /// the place being loaded, with the name of the place and a moving bar.
     pub fn paint_loading(&mut self, ctx: &egui::Context, client_root: &std::path::Path, label: &str) {
+        if self.entered {
+            // A teleport: plain black until the new place is ready, as the PC does.
+            let screen = ctx.content_rect();
+            egui::Area::new(egui::Id::new("m_loading")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+                ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::BLACK);
+                ui.allocate_rect(screen, Sense::click_and_drag());
+            });
+            return;
+        }
         // (texture, used width, used height, texture size): the pictures sit in the top-left of
         // a bigger texture.
         const PICTURES: [(&str, f32, f32, f32); 10] = [
@@ -1722,6 +1752,27 @@ impl MobileHud {
             p.rect_filled(run.intersect(bar), CornerRadius::same(3), GOLD);
         });
         ctx.request_repaint();
+    }
+
+    /// The client's own login and character-select art (LogBG), behind the lobby panels, for
+    /// when the 3D lobby is not there to show.
+    pub fn paint_lobby_backdrop(&mut self, ctx: &egui::Context, client_root: &std::path::Path, name: &str) {
+        self.icons.get_or_insert_with(|| crate::hud_icons::HudIcons::new(client_root.to_path_buf())).poll(ctx);
+        let texture = self.icon(Some(format!("LogBG.{name}")));
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::new("m_lobby_backdrop")).fixed_pos(screen.min).order(egui::Order::Background).interactable(false).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+            if let Some(texture) = texture {
+                let aspect = 2.0;
+                let (dw, dh) = if rect.width() / rect.height() > aspect { (rect.width(), rect.width() / aspect) } else { (rect.height() * aspect, rect.height()) };
+                p.image(texture, Rect::from_center_size(rect.center(), vec2(dw, dh)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        });
+        if texture.is_none() {
+            ctx.request_repaint();
+        }
     }
 
     /// What a tap on a shortcut sends: shots switch their automatic use on and off (and glow
@@ -2185,6 +2236,54 @@ fn group_thousands(value: i32) -> String {
 /// A stack count as the phone clients print it: 99+ past ninety-nine.
 /// The shot type of an item (0 soulshot, 1 spiritshot, 2 beast soulshot, 3 beast spiritshot),
 /// `None` for anything that is not a shot.
+/// The PC's "on" look for a shot or toggle: a gold frame with a light running round it and
+/// a gleam sweeping across the icon.
+fn active_shine(p: &egui::Painter, rect: Rect, time: f64, round: bool) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) / 2.0;
+    let gold = Color32::from_rgba_unmultiplied(255, 205, 80, 230);
+    if round {
+        p.circle_stroke(c, r + 0.5, Stroke::new(2.0, gold));
+    } else {
+        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, gold), egui::StrokeKind::Inside);
+    }
+    // A bright comet running round the frame, with a fading tail.
+    let turn = (time * 1.6).fract() as f32;
+    for k in 0..10 {
+        let at = turn - k as f32 * 0.018;
+        let point = if round {
+            let a = at * std::f32::consts::TAU;
+            c + vec2(a.cos(), a.sin()) * (r + 0.5)
+        } else {
+            let f = at.rem_euclid(1.0) * 4.0;
+            let (w, h) = (rect.width() - 2.0, rect.height() - 2.0);
+            let m = rect.min + vec2(1.0, 1.0);
+            match f as u32 {
+                0 => m + vec2(w * f.fract(), 0.0),
+                1 => m + vec2(w, h * f.fract()),
+                2 => m + vec2(w * (1.0 - f.fract()), h),
+                _ => m + vec2(0.0, h * (1.0 - f.fract())),
+            }
+        };
+        let alpha = (235.0 * (1.0 - k as f32 / 10.0)) as u8;
+        p.circle_filled(point, 2.2 - k as f32 * 0.15, Color32::from_rgba_unmultiplied(255, 250, 215, alpha));
+    }
+    // A diagonal gleam across the icon every two seconds.
+    let sweep = ((time * 0.5).fract() as f32) * 2.0 - 0.5;
+    if (0.0..1.0).contains(&sweep) {
+        let clip = p.with_clip_rect(rect.shrink(1.0));
+        let x = rect.left() + rect.width() * (sweep * 1.6 - 0.3);
+        let band = 0.18 * rect.width();
+        let points = vec![
+            pos2(x, rect.bottom()),
+            pos2(x + band, rect.bottom()),
+            pos2(x + band + rect.height() * 0.6, rect.top()),
+            pos2(x + rect.height() * 0.6, rect.top()),
+        ];
+        clip.add(egui::Shape::convex_polygon(points, Color32::from_rgba_unmultiplied(255, 255, 255, 55), Stroke::NONE));
+    }
+}
+
 fn shot_kind(tables: Option<&DatTables>, item_id: i32) -> Option<i32> {
     let name = item_name(tables, item_id).to_ascii_lowercase();
     if name.contains("beast spiritshot") || name.contains("beast spirit shot") {
@@ -2630,6 +2729,43 @@ impl MobileHud {
         if close {
             self.slot_menu = None;
         }
+    }
+
+    /// The PC's casting bar under the character: the skill's name and how much of the cast is
+    /// left, from the server's gauge (or the cast itself when no gauge came).
+    fn cast_bar(&mut self, ctx: &egui::Context, view: &MobileView, screen: Rect) {
+        let now = std::time::Instant::now();
+        let me = view.world.me.as_ref();
+        let cast = me.and_then(|me| me.casting.as_ref()).filter(|c| c.hit_time > 0);
+        let (total, left) = if let Some(gauge) = view.world.gauge.as_ref() {
+            (gauge.setup.max_time.max(gauge.setup.time).max(1), gauge.remaining(now))
+        } else if let Some(cast) = cast {
+            let elapsed = now.saturating_duration_since(cast.started).as_millis() as i32;
+            (cast.hit_time, (cast.hit_time - elapsed).max(0))
+        } else {
+            return;
+        };
+        if left <= 0 {
+            return;
+        }
+        let name = cast.map(|c| skill_name(view.tables, c.skill_id, c.skill_level)).unwrap_or_default();
+        let size = vec2(180.0, 16.0);
+        let pos = pos2(screen.center().x - size.x / 2.0, screen.top() + screen.height() * 0.64);
+        egui::Area::new(egui::Id::new("m_castbar")).fixed_pos(pos).order(egui::Order::Middle).interactable(false).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(size.x, size.y + 13.0), Sense::hover());
+            let bar = Rect::from_min_size(pos2(rect.left(), rect.top() + 13.0), size);
+            let p = ui.painter();
+            if !name.is_empty() {
+                outlined_text(p, pos2(rect.center().x, rect.top() + 11.0), Align2::CENTER_BOTTOM, &name, 9.5);
+            }
+            p.rect(bar, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0, 0, 0, 190), Stroke::new(1.0, Color32::from_rgb(120, 105, 70)), egui::StrokeKind::Inside);
+            let done = 1.0 - left as f32 / total as f32;
+            let fill = Rect::from_min_size(bar.min + vec2(2.0, 2.0), vec2((bar.width() - 4.0) * done, bar.height() - 4.0));
+            p.rect_filled(fill, CornerRadius::same(2), Color32::from_rgb(60, 120, 220));
+            p.rect_filled(Rect::from_min_size(fill.min, vec2(fill.width(), fill.height() / 2.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+            p.text(bar.center(), Align2::CENTER_CENTER, format!("{:.1}s", left as f32 / 1000.0), FontId::proportional(9.0), Color32::WHITE);
+        });
+        ctx.request_repaint();
     }
 
     /// The PC's system message box: what was used, gained, hit, above the chat.

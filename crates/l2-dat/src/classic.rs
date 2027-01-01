@@ -497,9 +497,15 @@ pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapo
         r.u8()?; // magic weapon
         r.f32()?; // Ertheia fist scale
         r.u16()?;
+        let mut enchant_meshes = Vec::new();
         for _ in 0..r.u8()? {
-            names.read(&mut r)?;
-            r.skip(4 * 21)?; // enchant effect: 7 vectors of 3 floats
+            let name = names.read(&mut r)?;
+            // Scale, offset, then five vectors the PC uses for its newer glow styles.
+            let mut v = [[0.0f32; 3]; 7];
+            for vector in &mut v {
+                *vector = [r.f32()?, r.f32()?, r.f32()?];
+            }
+            enchant_meshes.push(crate::weapongrp::EnchantMesh { name, vector_124: v[0], vector_154: v[1] });
         }
         r.skip(6)?; // variation effect types
         for _ in 0..r.u8()? {
@@ -524,7 +530,7 @@ pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapo
             crest_texture: 0,
             hero_weapon,
             effects: Vec::new(),
-            enchant_meshes: Vec::new(),
+            enchant_meshes,
             crystallizable: head.crystallizable,
         });
     }

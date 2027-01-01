@@ -4288,6 +4288,21 @@ impl App {
         let egui = &mut stage.egui;
         let mut action = None;
         let mut lobby_commands = Vec::new();
+        if matches!(self.screen, Screen::Login | Screen::Servers | Screen::Characters | Screen::Create) {
+            self.mobile_hud.entered = false;
+            if cfg!(any(target_os = "ios", target_os = "android")) && !lobby_c4 && self.lobby.view.is_none() {
+                // No 3D lobby (still loading or failed): the client's own 2D art behind the
+                // panels instead of black.
+                let art = match self.screen {
+                    Screen::Login | Screen::Servers => Some("LogonScreen"),
+                    Screen::Characters => Some("CharSelect"),
+                    _ => Some("CharCreate"),
+                };
+                if let Some(art) = art {
+                    self.mobile_hud.paint_lobby_backdrop(&egui.ctx, &self.client_root, art);
+                }
+            }
+        }
         match (self.screen, &self.world_view, &self.tile) {
             (Screen::Login | Screen::Servers | Screen::Characters | Screen::Create, _, _) if lobby_c4 => {
                 if let Some(c4) = self.lobby_c4.as_mut() {
@@ -4339,6 +4354,13 @@ impl App {
         }
         self.profile.lap("egui", Instant::now());
         let mut output = egui.ctx.end_pass();
+        if cfg!(any(target_os = "ios", target_os = "android")) && self.screen == Screen::World && self.mobile_hud.wants_keyboard() && output.platform_output.ime.is_none() {
+            // Keep egui-winit's keyboard on while the phone's chat line is open, even on a
+            // frame where the field has no focus yet; otherwise it turns the keyboard off and
+            // on again every frame (the blinking keyboard).
+            let spot = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1.0, 1.0));
+            output.platform_output.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: spot, cursor_rect: spot, should_interrupt_composition: false });
+        }
         egui.state.handle_platform_output(&stage.window, output.platform_output);
         let chat_focused = self.game_ui.as_ref().is_some_and(|ui| ui.chat_focused());
         if cfg!(any(target_os = "ios", target_os = "android")) {
