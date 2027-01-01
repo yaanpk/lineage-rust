@@ -493,7 +493,8 @@ pub fn read_weapongrp(body: &[u8], names: &[String]) -> Result<(Vec<crate::weapo
         r.skip(3)?; // mp consume, soulshots, spiritshots
         let curvature = u32::from(r.u16()?);
         r.u8()?;
-        let hero_weapon = i32::from(r.u8()?);
+        // A flag here (1 on hero weapons), where the older tables keep -1 for "none".
+        let hero_weapon = match r.u8()? { 0 => -1, flag => i32::from(flag) };
         r.u8()?; // magic weapon
         r.f32()?; // Ertheia fist scale
         r.u16()?;
