@@ -2638,7 +2638,11 @@ impl MobileHud {
             EntityKind::Npc { npc_id, .. } => u32::try_from(npc_id).ok(),
             _ => None,
         };
-        let title = npc_id.and_then(|id| view.tables?.npcname.get(&id)).map(|n| n.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| target.title.clone());
+        let title = if target.title.is_empty() {
+            npc_id.and_then(|id| view.tables?.npcname.get(&id)).map(|n| n.title.clone()).unwrap_or_default()
+        } else {
+            target.title.clone()
+        };
         let passives: Vec<(u32, u32)> = npc_id
             .and_then(|id| view.tables?.npcgrp.get(id))
             .map(|npc| npc.skills.chunks(2).filter_map(|pair| (pair.len() == 2 && pair[0] != 0).then(|| (pair[0], pair[1].max(1)))).collect())
@@ -2898,8 +2902,10 @@ impl MobileHud {
             let name = entity_name(entity, view.tables);
             // The client's own title ("Raid Boss", "Raid Fighter"...) in its own colour, as the
             // PC draws it; otherwise whatever title the server sent.
+            // A title the server sends (custom NPCs: "Scheme Buffer", "GM Shop") wins over the
+            // client's one for the borrowed look, as on the PC.
             let client_title = match &entity.kind {
-                EntityKind::Npc { npc_id, .. } => u32::try_from(*npc_id).ok().and_then(|id| view.tables?.npcname.get(&id)).filter(|n| !n.title.is_empty()),
+                EntityKind::Npc { npc_id, .. } if entity.title.is_empty() => u32::try_from(*npc_id).ok().and_then(|id| view.tables?.npcname.get(&id)).filter(|n| !n.title.is_empty()),
                 _ => None,
             };
             let (title, client_color) = match client_title {
