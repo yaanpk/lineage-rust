@@ -48,10 +48,11 @@ fn main() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("uso: l2pack <pasta do cliente completo> <pasta de saída>");
+        eprintln!("uso: l2pack <pasta do cliente completo> <pasta de saída> [pasta game do servidor]");
         std::process::exit(2);
     }
-    if let Err(error) = run(Path::new(&args[1]), Path::new(&args[2])) {
+    let server = args.get(3).map(|s| server_world(Path::new(s)));
+    if let Err(error) = run(Path::new(&args[1]), Path::new(&args[2]), server.as_ref()) {
         eprintln!("erro: {error}");
         std::process::exit(1);
     }
@@ -210,7 +211,11 @@ fn walk(client: &mut killer_assets::client::Client, path: &str, seen: &mut BTree
     if !seen.insert(path.to_lowercase()) {
         return;
     }
-    let Some(class) = client.catalog().object_class(path) else { return };
+    let Some(class) = client.catalog().object_class(path) else {
+        // Sound packages are found on first use (Sounds or Voice).
+        client.sound(path);
+        return;
+    };
     let mut next: Vec<String> = Vec::new();
     match class.to_ascii_lowercase().as_str() {
         "staticmesh" => {
@@ -266,6 +271,17 @@ fn scene_textures(scene: &killer_assets::scene::Scene) -> BTreeSet<String> {
     object_tokens(&text)
 }
 
+/// A tile goes in when it has a Classic map or, with the server known, when the server spawns
+/// something on it or next to it; without the server, every tile of the Classic world.
+fn tile_wanted(client: &killer_assets::client::Client, server: Option<&ServerWorld>, x: i32, y: i32) -> bool {
+    let Some(world) = server else { return true };
+    if world.tiles.contains(&(x, y)) {
+        return true;
+    }
+    let classic = format!("{x}_{y}_Classic");
+    client.level_path(&format!("{x}_{y}")).is_ok_and(|path| path.file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&classic)))
+}
+
 struct Pack {
     root: PathBuf,
     packages: HashMap<String, PathBuf>,
@@ -284,7 +300,96 @@ impl Pack {
     }
 }
 
-fn run(root: &Path, out: &Path) -> Result<(), String> {
+/// What the server really uses: the world tiles with spawns (and their neighbours) and the NPC
+/// ids it spawns or names in its scripts and data.
+struct ServerWorld {
+    tiles: BTreeSet<(i32, i32)>,
+    npcs: BTreeSet<u32>,
+}
+
+fn attr(tag: &str, name: &str) -> Option<i64> {
+    let key = format!(" {name}=\"");
+    let at = tag.find(&key)? + key.len();
+    let end = tag[at..].find('"')? + at;
+    tag[at..end].trim().parse().ok()
+}
+
+fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+fn server_world(game: &Path) -> ServerWorld {
+    let data = if child(game, "data").is_some() { game.join("data") } else { game.to_path_buf() };
+    let mut tiles = BTreeSet::new();
+    let mut npcs = BTreeSet::new();
+    let mut files = Vec::new();
+    walk_files(&data, &mut files);
+    let tile_of = |x: i64, y: i64| ((x.div_euclid(32768) + 20) as i32, (y.div_euclid(32768) + 18) as i32);
+    for path in files {
+        let lower = path.to_string_lossy().to_lowercase().replace('\\', "/");
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        if lower.ends_with(".xml") {
+            let spawns = lower.contains("/spawns/");
+            let npc_table = lower.contains("/stats/npcs/");
+            for tag in text.split('<').filter(|t| !t.starts_with('/') && !t.starts_with('!') && !t.starts_with('?')) {
+                let tag = tag.split('>').next().unwrap_or("");
+                if spawns && let (Some(x), Some(y)) = (attr(tag, "x"), attr(tag, "y")) {
+                    tiles.insert(tile_of(x, y));
+                }
+                if npc_table {
+                    continue;
+                }
+                for name in ["npcId", "npc_id", "npcid", "summonId", "NpcId"] {
+                    if let Some(id) = attr(tag, name) {
+                        npcs.insert(id as u32);
+                    }
+                }
+                if (spawns || ["npc ", "minion ", "pet ", "transform ", "summon "].iter().any(|t| tag.starts_with(t))) && let Some(id) = attr(tag, "id") {
+                    npcs.insert(id as u32);
+                }
+            }
+        } else if lower.ends_with(".java") {
+            // Scripts spawn bosses, minions and event monsters by id: every number that could
+            // be one counts.
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_digit() && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.')) {
+                    let start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if let Ok(n) = text[start..i].parse::<u32>()
+                        && (10_000..50_000).contains(&n)
+                    {
+                        npcs.insert(n);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    let mut around = BTreeSet::new();
+    for &(x, y) in &tiles {
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                around.insert((x + dx, y + dy));
+            }
+        }
+    }
+    println!("servidor: {} blocos com spawn (com vizinhos: {}), {} NPCs citados", tiles.len(), around.len(), npcs.len());
+    ServerWorld { tiles: around, npcs }
+}
+
+fn run(root: &Path, out: &Path, server: Option<&ServerWorld>) -> Result<(), String> {
     l2_dat::set_classic_protocol(286);
     let packages = index_packages(root);
     println!("{} pacotes no cliente", packages.len());
@@ -309,8 +414,23 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
 
     // The tables as the app reads them: every asset name they hold.
     let mut client = killer_assets::client::Client::open(root).map_err(|e| e.to_string())?;
-    let tables = client.tables().map_err(|e| e.to_string())?;
-    let text = format!("{tables:?}");
+    let mut tables = client.tables().map_err(|e| e.to_string())?;
+    let text = match server {
+        // Only the NPCs the server uses bring their models.
+        Some(world) => {
+            let npcgrp = std::mem::take(&mut tables.npcgrp);
+            let mut text = format!("{tables:?}");
+            let mut kept = 0;
+            for npc in npcgrp.iter().filter(|n| world.npcs.contains(&n.id)) {
+                text.push_str(&format!("{npc:?}\n"));
+                kept += 1;
+            }
+            println!("NPCs com modelo: {kept} de {}", npcgrp.len());
+            tables.npcgrp = npcgrp;
+            text
+        }
+        None => format!("{tables:?}"),
+    };
     let named = package_tokens(&text);
     let mut objects: BTreeSet<String> = object_tokens(&text);
     objects.extend(CODE_OBJECTS.iter().map(|s| s.to_string()));
@@ -360,6 +480,9 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     for x in TILES_X {
         for y in TILES_Y {
             let tile = format!("{x}_{y}");
+            if !tile_wanted(&client, server, x, y) {
+                continue;
+            }
             if let Ok(path) = client.level_path(&tile) {
                 tiles += 1;
                 queue.push_back((path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase(), format!("mapa {tile}")));
@@ -407,7 +530,9 @@ fn run(root: &Path, out: &Path) -> Result<(), String> {
     let mut tile_list = Vec::new();
     for x in TILES_X {
         for y in TILES_Y {
-            tile_list.push(format!("{x}_{y}"));
+            if tile_wanted(&client, server, x, y) {
+                tile_list.push(format!("{x}_{y}"));
+            }
         }
     }
     tile_list.extend(EXTRA_MAPS.iter().map(|m| m.to_string()));
