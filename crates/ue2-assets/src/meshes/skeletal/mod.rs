@@ -26,7 +26,8 @@ pub enum Layout {
 /// Refuses packages saved with another layout, such as custom content made with other tools.
 pub(super) fn check_layout(package: &Package) -> Result<Layout, Error> {
     match (package.version, package.licensee) {
-        LAYOUT | (133, 40) => Ok(Layout::HighFive),
+        // Classic keeps some packages (DropItems) at 132.
+        LAYOUT | (132 | 133, 40) => Ok(Layout::HighFive),
         (123, 28 | 30 | 31) => Ok(Layout::Interlude),
         CHRONICLE4_LAYOUT | (123, 26) => Ok(Layout::Chronicle4),
         UNLICENSED_LAYOUT | (117, 0) => Ok(Layout::Unlicensed),
